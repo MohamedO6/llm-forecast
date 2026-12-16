@@ -18,16 +18,25 @@ pip install llm-forecast
 llm-forecast demo
 ```
 
-The demo runs on a bundled synthetic usage log (no real company data) and writes reports, tables, a chart and shareable cards to `results/`. No install? Use the Colab button, or see it run on [Kaggle](https://www.kaggle.com/code/ankitchopra86/forecast-llm-tokens).
+The demo runs on a bundled synthetic usage log (no real company data) and writes reports, tables, a chart and shareable cards to `results/`.
 
-## Four commands
+Other ways to try it, with nothing to set up first:
+
+- **No install:** `uvx llm-forecast demo` (with [uv](https://docs.astral.sh/uv/)) or `pipx run llm-forecast demo`.
+- **In a browser:** the Colab and Kaggle buttons above, or the static Space in `space/`, which runs entirely in your browser tab.
+- **With your own file, from a template:** `llm-forecast init` writes a small usage file and a price file to start from.
+- **With a sample export from your vendor:** see `examples/samples/` (OpenAI, Anthropic, OpenRouter, LiteLLM, Langfuse and FOCUS).
+
+## Commands
 
 | Command | What it does |
 |---|---|
 | `llm-forecast demo` | See everything work on sample data |
+| `llm-forecast init` | Write a small template usage file and price file to start from |
 | `llm-forecast check my_usage.csv` | Show how your file was read: format, dates, models, accounts, totals |
 | `llm-forecast run my_usage.csv --next 8w` | Forecast tokens and spend, compare methods, show model stages and account segments |
 | `llm-forecast price-check` | Test whether your pricing keeps its margin at the usage you are forecasting |
+| `llm-forecast export` | Save a run as an Excel workbook, PDF, HTML page or Parquet files |
 | `llm-forecast cite` | Print the citation (plain text and BibTeX) |
 
 `--next` takes any horizon: `30d`, `8w`, `3m`.
@@ -52,7 +61,50 @@ If a column is not recognised, name it in one line:
 llm-forecast run usage.csv --map date=usage_day,model=engine,tokens=units,account=team
 ```
 
+To get a dollar forecast, add a small file of prices (`model,price_per_million`) with `--prices prices.csv`. The price check then takes your cost per token from the forecast.
+
 Request-level logs are rolled up to days, input and output tokens are added, and several files or a whole folder can be read at once. If your data has a team, project, workspace, API key or user column, account segments are added automatically.
+
+## Use it from Python
+
+```python
+from llm_forecast import load_tokens, forecast_tokens
+
+usage = load_tokens("my_usage.csv")     # a file, a folder, or a table (see below)
+result = forecast_tokens(usage, "8w")
+result.total                            # expected tokens and spend with low to high range
+result.tables()                         # models, providers, comparison, stages as pandas DataFrames
+```
+
+`load_tokens` accepts a pandas DataFrame directly, and anything that can hand over a pandas DataFrame: Polars, PyArrow, Spark, Dask and DuckDB results. Lazy tables are pulled into memory when passed in, so group them to one row per day, model and account first. That keeps even very large usage tables small:
+
+```python
+import duckdb
+from llm_forecast import load_tokens, forecast_tokens
+
+daily = duckdb.sql("""
+    select date_trunc('day', created_at) as date, model, team as account, sum(total_tokens) as tokens
+    from llm_calls group by all""")
+result = forecast_tokens(load_tokens(daily), "8w")
+```
+
+Any SQL result works the same way, with the query run by your own connection, so llm-forecast never asks for or stores a login. Tested with pandas, Polars and DuckDB. Other table libraries that offer `to_pandas()` or `toPandas()` (VerticaPy's `vDataFrame`, for one) should work the same way but are untested here.
+
+## Share the results
+
+```bash
+llm-forecast run my_usage.csv --next 8w --export excel pdf html
+llm-forecast export --price-check results/price_check --to excel pdf html parquet
+```
+
+| Format | What you get | Needs |
+|---|---|---|
+| Excel | One workbook: summary, models, providers, methods, stages, segments and the price check, one tab each | `pip install "llm-forecast[excel]"` |
+| PDF | Result card, chart, tables and the price check | nothing extra |
+| HTML | One self-contained page with the chart and tables, nothing loaded from the web | nothing extra |
+| Parquet | The result tables as Parquet files | `pip install "llm-forecast[parquet]"` |
+
+`pip install "llm-forecast[all]"` adds all the optional parts. From Python: `from llm_forecast import export_results`. Exports are built from the files a run wrote, so the numbers match the run exactly.
 
 ## What `run` shows you
 
@@ -111,6 +163,7 @@ Every learned quantity uses only forecast windows that had already closed. Under
 | `method_comparison.csv` | Error measures for every method |
 | `model_stages.csv`, `account_segments.csv`, `accounts_now.csv` | Stage and segment tables, and each account's current segment |
 | `report.md`, `chart.png`, `card.png` | A readable report, a chart and a shareable card |
+| `llm_forecast.xlsx`, `llm_forecast_report.pdf`, `llm_forecast_report.html`, `parquet/` | Optional exports, written by `--export` or `llm-forecast export` |
 | `summary.json`, `price_check.json` | Everything above in a fixed, machine-readable form for agents and scripts |
 
 ## Use with AI agents
@@ -128,7 +181,7 @@ Every learned quantity uses only forecast windows that had already closed. Under
 Please cite the method if you use this tool. Run `llm-forecast cite` for ready-to-paste text and BibTeX, or see `CITATION.cff`:
 
 - Chopra, A. (2026). *Replacement and Expansion: Forecasting LLM Token Demand Under Rapid Model Turnover.* IEEE Access (under review). Companion code: [10.5281/zenodo.24575344](https://doi.org/10.5281/zenodo.24575344).
-- Chopra, A. (2026). *llm-forecast* (version 0.1.0) [Software]. Zenodo. [10.5281/zenodo.24765489](https://doi.org/10.5281/zenodo.24765489)
+- Chopra, A. (2026). *llm-forecast* (version 0.1.1) [Software]. Zenodo. [10.5281/zenodo.24765489](https://doi.org/10.5281/zenodo.24765489)
 - Chopra, A. (2026, February 17). *Financial Planning for Agentic AI Systems: Managing Volatility in the Age of Autonomy.* California Management Review Insights.
 
 ## Privacy

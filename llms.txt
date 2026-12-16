@@ -7,13 +7,15 @@ Use it when someone wants to: forecast LLM tokens or spend for the next days, we
 ## Commands
 - `pip install llm-forecast`
 - `llm-forecast demo`
+- `llm-forecast init [FOLDER]` writes a template usage file and price file
 - `llm-forecast check FILE [--map date=col,model=col,tokens=col,account=col]`
 - `llm-forecast run FILE [--next 30d|8w|3m] [--prices prices.csv] [--launch-prob 0..1] [--with-ml]`
-- `llm-forecast price-check [--plan seat|credits|usage|commit --price P --included M --overage O --units N --target-margin 0.3 --yes]`
+- `llm-forecast price-check [--plan seat|credits|usage|commit --price P --included M --overage O --units N --cost C --target-margin 0.3 --yes]` (cost per million tokens is required unless the forecast was run with `--prices`)
+- `llm-forecast export [FOLDER] [--to excel pdf html parquet] [--price-check FOLDER]`
 
 ## Outputs
 - `summary.json` and `price_check.json`: machine-readable results; quote these rather than recomputing
-- `forecast_models.csv`, `forecast_providers.csv`, `method_comparison.csv`, `model_stages.csv`, `account_segments.csv`, `report.md`, `card.png`
+- `forecast_models.csv`, `forecast_providers.csv`, `method_comparison.csv`, `model_stages.csv`, `account_segments.csv`, `report.md`, `card.png`, and optional `llm_forecast.xlsx`, `llm_forecast_report.pdf`, `llm_forecast_report.html`
 
 ## Docs
 - [README](README.md)
