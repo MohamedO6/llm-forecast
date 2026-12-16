@@ -4,6 +4,8 @@
   llm-forecast check FILE                see how your file was read
   llm-forecast run FILE --next 8w        forecast tokens and spend, compare methods, show segments
   llm-forecast price-check               test whether your pricing keeps its margin at that usage
+  llm-forecast export                    save results as Excel, PDF, HTML or Parquet
+  llm-forecast init                      write a small template usage file to start from
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from importlib import resources
 import pandas as pd
 
 from . import __version__
+from .export import FORMATS as EXPORT_FORMATS, export_results
 from .forecast import forecast_tokens, parse_horizon
 from .price import PLANS, Plan, run_price_check
 from .readers import describe, load_tokens, parse_mapping
@@ -86,6 +89,9 @@ def _run_forecast(df, args, label=""):
     if not getattr(args, "no_accounts", False) and getattr(args, "freq", "D") == "D":
         res.accounts = account_segments(df, min(res.total["horizon_days"], 28))
     paths = write_forecast(res, args.out, label or getattr(args, "label", "") or "")
+    if getattr(args, "export", None):
+        paths.update({f"export_{k}": v for k, v in
+                      export_results(args.out, args.export, label=label or getattr(args, "label", "") or "").items()})
     _print_forecast(res)
     print("\nFiles:")
     _print_paths(paths)
@@ -155,6 +161,9 @@ def cmd_price_check(args):
     cost_default = None
     if fc and fc["total"].get("spend_forecast"):
         cost_default = round(fc["total"]["spend_forecast"] / fc["total"]["tokens_forecast"] * 1e6, 4)
+    if args.cost is None and cost_default is None and not interactive:
+        raise ValueError("Missing your cost per million tokens ($). Pass it with --cost, or run the forecast "
+                         "with --prices (a CSV of model and price_per_million) so the cost comes from your forecast.")
     cost = args.cost if args.cost is not None else _ask(
         "Your cost per million tokens ($)" + (" (from your forecast)" if cost_default else ""), cost_default,
         interactive=interactive, lo=0)
@@ -226,6 +235,47 @@ BibTeX:
 }}"""
 
 
+def cmd_export(args):
+    paths = export_results(args.folder, args.to, price_check=args.price_check, out=args.out,
+                           label=args.label or "")
+    print("Files:")
+    _print_paths(paths)
+
+
+USAGE_TEMPLATE = """date,model,tokens,account
+2026-01-01,gpt-4o,1200000,team-a
+2026-01-01,claude-sonnet,800000,team-a
+2026-01-02,gpt-4o,1300000,team-a
+2026-01-02,claude-sonnet,900000,team-a
+2026-01-01,gpt-4o,400000,team-b
+2026-01-02,gpt-4o,450000,team-b
+"""
+PRICES_TEMPLATE = """model,price_per_million
+gpt-4o,5.00
+claude-sonnet,6.00
+"""
+
+
+def cmd_init(args):
+    os.makedirs(args.folder, exist_ok=True)
+    wrote = []
+    for name, text in (("my_usage_export.csv", USAGE_TEMPLATE), ("prices.csv", PRICES_TEMPLATE)):
+        path = os.path.join(args.folder, name)
+        if os.path.exists(path) and not args.force:
+            print(f"Kept your existing {path} (use --force to replace it).")
+            continue
+        with open(path, "w") as f:
+            f.write(text)
+        wrote.append(path)
+    for path in wrote:
+        print(f"Wrote {path}")
+    here = args.folder.rstrip("/\\") or "."
+    print("\nThese are small examples with made-up numbers. Replace the rows with your own export, "
+          "keeping the column names (or name yours with --map), then:\n"
+          f"  llm-forecast check {here}/my_usage_export.csv\n"
+          f"  llm-forecast run {here}/my_usage_export.csv --prices {here}/prices.csv --next 8w")
+
+
 def cmd_cite(args):
     print(CITATION_TEXT.format(version=__version__))
 
@@ -282,9 +332,25 @@ def main(argv=None):
     r.add_argument("--no-compare", action="store_true", help="skip Holt-Winters and the linear trend")
     r.add_argument("--with-ml", action="store_true", help="also compare gradient boosting (needs scikit-learn)")
     r.add_argument("--no-accounts", action="store_true", help="skip account segments")
+    r.add_argument("--export", nargs="+", choices=list(EXPORT_FORMATS),
+                   help="also save as excel, pdf, html or parquet")
     r.add_argument("--out", default="results/llm_forecast")
     r.add_argument("--label", help="label printed on the report and card")
     r.set_defaults(func=cmd_run)
+
+    ex = sub.add_parser("export", help="save results as an Excel workbook, PDF, HTML page or Parquet files")
+    ex.add_argument("folder", nargs="?", default="results/llm_forecast", help="folder of a run (default results/llm_forecast)")
+    ex.add_argument("--to", nargs="+", choices=list(EXPORT_FORMATS), default=["excel", "pdf", "html"],
+                    help="formats to write (default excel pdf html)")
+    ex.add_argument("--price-check", help="folder of a price check to include, such as results/price_check")
+    ex.add_argument("--out", help="where to write (default: inside the run folder)")
+    ex.add_argument("--label", help="label printed on the report")
+    ex.set_defaults(func=cmd_export)
+
+    it = sub.add_parser("init", help="write a small template usage file and price file to start from")
+    it.add_argument("folder", nargs="?", default=".", help="where to write them (default: here)")
+    it.add_argument("--force", action="store_true", help="replace files that already exist")
+    it.set_defaults(func=cmd_init)
 
     ct = sub.add_parser("cite", help="print the citation (plain text and BibTeX)")
     ct.set_defaults(func=cmd_cite)
@@ -314,10 +380,11 @@ def main(argv=None):
         parse_horizon(args.next)
     try:
         args.func(args)
-    except (KeyError, ValueError, FileNotFoundError) as e:
+    except (KeyError, ValueError, FileNotFoundError, ImportError) as e:
         print(f"\nCould not run: {e}", file=sys.stderr)
-        print("Tip: 'llm-forecast check <file>' shows how your columns were read; add --map if one was missed.",
-              file=sys.stderr)
+        if not isinstance(e, ImportError):
+            print("Tip: 'llm-forecast check <file>' shows how your columns were read; add --map if one was missed.",
+                  file=sys.stderr)
         sys.exit(2)
 
 

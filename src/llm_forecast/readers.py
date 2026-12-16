@@ -174,6 +174,32 @@ def _find(df: pd.DataFrame, field: str, mapping: Optional[Dict[str, str]] = None
     return None
 
 
+_HINT_WORDS = {
+    "date": ("date", "day", "time", "period", "month", "week", "start", "created", "at"),
+    "tokens": ("token", "count", "quantity", "usage", "units", "total", "volume"),
+}
+
+
+def _suggest(df: pd.DataFrame, field: str) -> str:
+    """One line naming the most likely column for a field and the exact option to use."""
+    words = _HINT_WORDS[field]
+    best = None
+    for c in df.columns:
+        low = _key(c)
+        if field == "tokens" and not pd.api.types.is_numeric_dtype(df[c]):
+            continue
+        if field == "date" and not (pd.api.types.is_datetime64_any_dtype(df[c]) or
+                                    not pd.api.types.is_numeric_dtype(df[c])):
+            continue
+        if any(w in low for w in words):
+            best = c
+            break
+    if best is None:
+        return ""
+    return (f" Closest match: '{best}'. Try --map {field}={best} on the command line, "
+            f"or mapping={{'{field}': '{best}'}} in Python.")
+
+
 def _blank(s: pd.Series) -> pd.Series:
     """True where a value is missing or an empty or whitespace-only string."""
     return s.isna() | s.astype(str).str.strip().isin(["", "nan", "None", "<NA>"])
@@ -245,19 +271,66 @@ def _focus_token_multiplier(unit: str) -> float:
 
 # ----------------------------------------------------------------------------- public
 
+def _is_frame(obj) -> bool:
+    """True for a table object rather than a path: a pandas DataFrame, or anything that can
+    hand over a pandas DataFrame (Polars, PyArrow, Spark, Dask, DuckDB, Vertica and similar)."""
+    if isinstance(obj, (str, os.PathLike, bytes)):
+        return False
+    if isinstance(obj, pd.DataFrame):
+        return True
+    return any(callable(getattr(obj, name, None))
+               for name in ("to_pandas", "toPandas", "compute", "df", "to_df", "__dataframe__"))
+
+
+def _to_pandas(obj) -> pd.DataFrame:
+    """Turn a table object into a pandas DataFrame. Lazy tables are pulled into memory, so
+    group them to one row per day, model and account first (see the README)."""
+    if isinstance(obj, pd.DataFrame):
+        return obj.copy()
+    for name in ("to_pandas", "toPandas", "compute", "df", "to_df"):
+        fn = getattr(obj, name, None)
+        if callable(fn):
+            try:
+                out = fn()
+            except TypeError:
+                continue
+            if isinstance(out, pd.DataFrame):
+                return out.copy()
+    if hasattr(obj, "__dataframe__"):
+        return pd.api.interchange.from_dataframe(obj.__dataframe__())
+    raise TypeError(f"Could not turn {type(obj).__name__} into a pandas DataFrame. "
+                    "Pass a pandas DataFrame, a file path, or call .to_pandas() yourself.")
+
+
+def _raw_tables(data):
+    """Yield (label, raw DataFrame) for a path, a list of paths, a table object, or a list mixing both."""
+    items = list(data) if isinstance(data, (list, tuple)) else [data]
+    if not any(_is_frame(i) for i in items):
+        for path in _expand_paths(data):
+            yield path, read_any(path)
+        return
+    for item in items:
+        if _is_frame(item):
+            yield "<table>", _to_pandas(item)
+        else:
+            for path in _expand_paths(item):
+                yield path, read_any(path)
+
+
 def load_tokens(paths, source: str = "auto", mapping: Optional[Dict[str, str]] = None,
                 freq: str = "D") -> pd.DataFrame:
     """Load token usage into columns: date, provider, model, tokens, cost.
 
-    paths   : file, list of files, folder or glob pattern
+    paths   : file, list of files, folder or glob pattern, or a table object (a pandas
+              DataFrame, or anything with .to_pandas(), such as Polars, PyArrow, Spark, Dask
+              or DuckDB results), or a list mixing these
     source  : 'auto' or one of openai, anthropic, openrouter, litellm, langfuse, focus, generic
     mapping : optional {field: column}, fields date, model, provider, tokens,
               input_tokens, output_tokens, cost
     freq    : 'D' daily (default), 'W' weekly or 'MS' monthly aggregation
     """
     frames = []
-    for path in _expand_paths(paths):
-        raw = read_any(path)
+    for _label, raw in _raw_tables(paths):
         raw.columns = [str(c) for c in raw.columns]
         src = detect_source(raw.columns) if source == "auto" else source
         frames.append(_normalize_tokens(raw, src, mapping))
@@ -318,7 +391,7 @@ def _normalize_tokens(raw: pd.DataFrame, src: str, mapping) -> pd.DataFrame:
     model_col = _find(df, "model", mapping)
     if date_col is None:
         raise KeyError("Could not find a date column. Use --map date=<column>. "
-                       f"Columns found: {list(df.columns)}")
+                       f"Columns found: {list(df.columns)}.{_suggest(df, 'date')}")
     if model_col is None:
         df["__model"] = "all"
         model_col = "__model"
@@ -352,7 +425,7 @@ def _normalize_tokens(raw: pd.DataFrame, src: str, mapping) -> pd.DataFrame:
     else:
         raise KeyError("Could not find token columns. Use --map tokens=<column>, or "
                        "input_tokens=<column>,output_tokens=<column>. "
-                       f"Columns found: {list(df.columns)}")
+                       f"Columns found: {list(df.columns)}.{_suggest(df, 'tokens')}")
 
     cost_col = _find(df, "cost", mapping)
     prov_col = _find(df, "provider", mapping)

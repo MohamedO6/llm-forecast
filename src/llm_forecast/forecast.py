@@ -136,6 +136,15 @@ class ForecastResult:
     history: Optional[pd.DataFrame] = None
     accounts: Optional[Dict] = None
 
+    def tables(self) -> Dict[str, pd.DataFrame]:
+        """Every result table as a pandas DataFrame, keyed by name."""
+        out = {"models": self.models, "providers": self.providers, "comparison": self.comparison,
+               "stages": self.stages}
+        if isinstance(self.accounts, dict) and "table" in self.accounts:
+            out["account_segments"] = self.accounts["table"]
+            out["accounts_now"] = self.accounts["current"]
+        return out
+
 
 class _Panel:
     def __init__(self, df: pd.DataFrame):
@@ -536,6 +545,9 @@ def forecast_tokens(df: pd.DataFrame, horizon="28d", growth: Optional[float] = N
     out = eng.forecast(inp, prm)
     if not eng.layers_on:
         notes.append("Horizon under 14 days: the recent level alone is used, as in the paper.")
+    if len(comparison) and comparison["p_value_vs_recent_level"].isna().all():
+        notes.append("Significance tests need at least 8 forecast dates in the backtest, which this history "
+                     "did not give. Read gaps between methods as indicative, not proven.")
     if len(records) < 8:
         notes.append("Short history: stage rules and the growth factor fall back toward neutral values. "
                      "Six months or more of daily data gives better estimates.")

@@ -6,9 +6,10 @@ Method: Replacement and Expansion (Chopra, IEEE Access, under review) and the al
 from the usage-based forecasting and decision method (Chopra).
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .readers import load_tokens  # noqa: E402,F401
 from .forecast import forecast_tokens  # noqa: E402,F401
 from .segments import account_segments  # noqa: E402,F401
 from .price import Plan, run_price_check  # noqa: E402,F401
+from .export import export_results  # noqa: E402,F401
