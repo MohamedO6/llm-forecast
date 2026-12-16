@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>llm-forecast in your browser</title>
+<style>
+  :root{--ink:#13203A;--paper:#F6F4EE;--teal:#1F7A8C;--muted:#4A5568;--line:#d8d5cc}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:#fff;margin:0;line-height:1.5}
+  main{max-width:880px;margin:0 auto;padding:1.5rem 1rem 3rem}
+  h1{font-size:1.6rem;margin:.2rem 0}
+  h2{font-size:1.1rem;margin:1.6rem 0 .5rem;color:var(--teal)}
+  p{margin:.4rem 0}
+  .muted{color:var(--muted);font-size:.9rem}
+  .card{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:1rem;margin:.8rem 0}
+  .row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}
+  label{display:flex;flex-direction:column;font-size:.85rem;color:var(--muted);gap:.2rem}
+  input,select,button{font:inherit;padding:.45rem .6rem;border:1px solid #b9b5a8;border-radius:6px;background:#fff;color:var(--ink)}
+  button{background:var(--ink);color:#fff;border-color:var(--ink);cursor:pointer}
+  button.secondary{background:#fff;color:var(--ink)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  #status{font-size:.9rem;margin:.6rem 0;padding:.5rem .7rem;border-radius:6px;background:#eef4f6}
+  #status.error{background:#fbeaea;color:#7a1f1f}
+  pre{background:#13203A;color:#eef2f7;padding:.8rem;border-radius:6px;overflow:auto;font-size:.8rem;white-space:pre-wrap}
+  img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}
+  a{color:var(--teal)}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>llm-forecast in your browser</h1>
+  <p>Forecast LLM tokens and spend with a low to high range, see how the method compares with standard ones on your own history, and check whether your pricing keeps its margin.</p>
+  <p class="muted">Your file stays in this browser tab. Nothing is uploaded and nothing is sent to a server. The Python runtime loads from a public CDN on first use, which takes 10 to 20 seconds.</p>
+
+  <div id="status">Loading Python in your browser...</div>
+
+  <h2>1. Choose data</h2>
+  <div class="card">
+    <div class="row">
+      <button id="demoBtn" disabled>Run the demo</button>
+      <span class="muted">Uses a bundled synthetic usage log. No real company data.</span>
+    </div>
+  </div>
+  <div class="card">
+    <p><strong>Or use your own export</strong> (CSV, TSV, JSON or CSV.GZ from OpenAI, Anthropic, OpenRouter, LiteLLM, Langfuse, a FOCUS billing export, or any file with a date, a model and a token count).</p>
+    <div class="row">
+      <label>Usage file<input type="file" id="usageFile" accept=".csv,.tsv,.json,.jsonl,.gz,.txt"></label>
+      <label>How far ahead
+        <select id="horizon"><option>2w</option><option>4w</option><option selected>8w</option><option>12w</option><option>6m</option></select>
+      </label>
+      <label>Prices, optional (CSV: model, price_per_million)<input type="file" id="pricesFile" accept=".csv"></label>
+      <button id="runBtn" disabled>Run my file</button>
+    </div>
+  </div>
+
+  <div id="results" hidden>
+    <h2>2. Forecast</h2>
+    <pre id="out"></pre>
+    <img id="chart" alt="Forecast chart" hidden>
+
+    <h2>3. Price check</h2>
+    <div class="card">
+      <p class="muted">Tests whether your price keeps its margin at the forecast usage. Cost per million tokens comes from the forecast when prices are known, otherwise enter it.</p>
+      <div class="row">
+        <label>Plan<select id="plan"><option value="seat">Per seat</option><option value="credits">Credits with allowance</option><option value="usage">Pay per use</option><option value="commit">Commit</option></select></label>
+        <label>Price per unit per month ($)<input id="price" type="number" step="any" value="30"></label>
+        <label>Included, millions of tokens<input id="included" type="number" step="any" placeholder="credits, commit"></label>
+        <label>Overage, $ per extra million<input id="overage" type="number" step="any" placeholder="credits, commit, usage"></label>
+        <label>Paying units<input id="units" type="number" step="any" value="1000"></label>
+        <label>Cost, $ per million tokens<input id="cost" type="number" step="any" placeholder="from forecast if known"></label>
+        <label>Target margin<input id="target" type="number" step="any" value="0.3"></label>
+        <button id="pcBtn">Run price check</button>
+      </div>
+    </div>
+    <pre id="pcOut" hidden></pre>
+
+    <p><button class="secondary" id="dlBtn">Download report (HTML)</button></p>
+  </div>
+
+  <p class="muted">Made with <a href="https://github.com/azc21086/llm-forecast">llm-forecast</a> (<a href="https://pypi.org/project/llm-forecast/">PyPI</a>, <a href="https://doi.org/10.5281/zenodo.24765489">DOI</a>). Method: Replacement and Expansion (Chopra). MIT license.</p>
+</main>
+
+<script>
+// Pinned runtime and the library file that sits next to this page.
+const PYODIDE_VERSION = "0.27.8";
+const WHEEL = "llm_forecast-0.1.1-py3-none-any.whl";
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+function setStatus(msg, isError) { statusEl.textContent = msg; statusEl.className = isError ? "error" : ""; }
+
+const PY_GLUE = `
+import os, io, sys, json, base64, contextlib
+os.environ["MPLBACKEND"] = "Agg"
+from llm_forecast.cli import main
+from llm_forecast import export_results
+
+WORK = "/work"
+os.makedirs(WORK, exist_ok=True)
+
+def _capture(argv):
+    buf, err = io.StringIO(), io.StringIO()
+    ok = True
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+        try:
+            main(argv)
+        except SystemExit as e:
+            ok = (e.code in (0, None))
+        except Exception as e:
+            print("Could not run: " + str(e), file=sys.stderr)
+            ok = False
+    return ok, buf.getvalue() + err.getvalue()
+
+def _png(path):
+    if os.path.exists(path):
+        return base64.b64encode(open(path, "rb").read()).decode("ascii")
+    return ""
+
+def _report(fc, pc):
+    try:
+        paths = export_results(fc, ["html"], price_check=pc if pc and os.path.exists(os.path.join(pc, "price_check.json")) else None)
+        return open(paths["html"], encoding="utf-8").read()
+    except Exception:
+        return ""
+
+def space_demo():
+    ok, text = _capture(["demo", "--next", "28d", "--out", WORK + "/demo"])
+    fc, pc = WORK + "/demo/llm_forecast", WORK + "/demo/price_check"
+    return json.dumps({"ok": ok, "text": text, "chart": _png(fc + "/chart.png"), "fc": fc, "html": _report(fc, pc)})
+
+def space_run(path, horizon, prices_path):
+    fc = WORK + "/run/llm_forecast"
+    argv = ["run", path, "--next", horizon, "--out", fc]
+    if prices_path:
+        argv += ["--prices", prices_path]
+    ok, text = _capture(argv)
+    return json.dumps({"ok": ok, "text": text, "chart": _png(fc + "/chart.png") if ok else "", "fc": fc,
+                       "html": _report(fc, None) if ok else ""})
+
+def space_price(fc, plan, price, included, overage, units, cost, target):
+    pc = WORK + "/run/price_check"
+    argv = ["price-check", "--from", fc, "--plan", plan, "--price", str(price), "--units", str(units),
+            "--target-margin", str(target), "--yes", "--out", pc]
+    if included not in ("", None): argv += ["--included", str(included)]
+    if overage not in ("", None): argv += ["--overage", str(overage)]
+    if cost not in ("", None): argv += ["--cost", str(cost)]
+    ok, text = _capture(argv)
+    return json.dumps({"ok": ok, "text": text, "html": _report(fc, pc) if ok else ""})
+`;
+
+let pyodide = null, state = { fc: null, html: "" };
+
+async function boot() {
+  try {
+    const url = "https://cdn.jsdelivr.net/pyodide/v" + PYODIDE_VERSION + "/full/pyodide.js";
+    await new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = url; s.onload = resolve; s.onerror = () => reject(new Error("Could not load the Python runtime from the CDN."));
+      document.head.appendChild(s);
+    });
+    setStatus("Starting Python...");
+    pyodide = await loadPyodide();
+    setStatus("Loading numpy, pandas and matplotlib...");
+    await pyodide.loadPackage(["numpy", "pandas", "matplotlib", "micropip"]);
+    setStatus("Loading llm-forecast...");
+    const micropip = pyodide.pyimport("micropip");
+    await micropip.install(new URL(WHEEL, location.href).href, { deps: false });
+    pyodide.FS.mkdirTree("/work");
+    await pyodide.runPythonAsync(PY_GLUE);
+    setStatus("Ready. Run the demo or choose a file.");
+    $("demoBtn").disabled = false; $("runBtn").disabled = false;
+  } catch (e) {
+    setStatus("Could not start: " + e.message + " You can still use the library with pip install llm-forecast.", true);
+  }
+}
+
+function show(res) {
+  $("results").hidden = false;
+  $("out").textContent = res.text;
+  state.fc = res.fc; state.html = res.html || "";
+  const img = $("chart");
+  if (res.chart) { img.src = "data:image/png;base64," + res.chart; img.hidden = false; } else { img.hidden = true; }
+  $("pcOut").hidden = true;
+  $("dlBtn").disabled = !state.html;
+}
+
+async function call(fn, ...args) {
+  const raw = pyodide.globals.get(fn)(...args);
+  return JSON.parse(raw);
+}
+
+async function busy(label, work) {
+  setStatus(label);
+  $("demoBtn").disabled = $("runBtn").disabled = $("pcBtn").disabled = true;
+  try { await work(); setStatus("Done."); }
+  catch (e) { setStatus("Something went wrong: " + e.message, true); }
+  finally { $("demoBtn").disabled = $("runBtn").disabled = $("pcBtn").disabled = false; }
+}
+
+$("demoBtn").onclick = () => busy("Running the demo...", async () => { show(await call("space_demo")); });
+
+$("runBtn").onclick = () => busy("Running your file...", async () => {
+  const f = $("usageFile").files[0];
+  if (!f) throw new Error("Choose a usage file first.");
+  const name = f.name.toLowerCase().endsWith(".gz") ? "usage.csv.gz" : "usage." + (f.name.split(".").pop() || "csv").toLowerCase();
+  pyodide.FS.writeFile("/work/" + name, new Uint8Array(await f.arrayBuffer()));
+  let prices = "";
+  const p = $("pricesFile").files[0];
+  if (p) { pyodide.FS.writeFile("/work/prices.csv", new Uint8Array(await p.arrayBuffer())); prices = "/work/prices.csv"; }
+  show(await call("space_run", "/work/" + name, $("horizon").value, prices));
+});
+
+$("pcBtn").onclick = () => busy("Running the price check...", async () => {
+  if (!state.fc) throw new Error("Run the forecast first.");
+  const v = (id) => $(id).value;
+  const res = await call("space_price", state.fc, v("plan"), v("price"), v("included"), v("overage"), v("units"), v("cost"), v("target"));
+  $("pcOut").hidden = false; $("pcOut").textContent = res.text;
+  if (res.html) { state.html = res.html; $("dlBtn").disabled = false; }
+});
+
+$("dlBtn").onclick = () => {
+  const url = URL.createObjectURL(new Blob([state.html], { type: "text/html" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "llm_forecast_report.html"; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+boot();
+</script>
+</body>
+</html>
