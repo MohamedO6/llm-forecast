@@ -25,6 +25,7 @@ Clearer messages
 - The price check now says plainly that it needs a cost per million tokens, and the two ways to give it.
 - When significance tests cannot be run, or the history is too short for a backtest, the notes say so.
 - If an optional package is missing for an export, the forecast is still printed and saved, and the message names the extra to install. Exports check their packages before writing anything.
+- Excel exports keep names that start with `=` as plain text instead of live formulas, and a failed export leaves no broken file behind.
 - Error messages no longer show stray quotes, and the column tip appears only for column errors.
 
 ## 0.1.0

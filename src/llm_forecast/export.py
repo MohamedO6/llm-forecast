@@ -81,8 +81,9 @@ def _summary_rows(summary: Dict) -> List[tuple]:
                  ("Spend range, low to high", f"{fmt_money(t['spend_low'])} to {fmt_money(t['spend_high'])}")]
     if a.get("best_method"):
         rows.append(("Best method on your history", a["best_method"]))
-    if a.get("error_cut_vs_avg28_pct") is not None:
-        rows.append(("Error vs 28-day average (per model)", f"{a['error_cut_vs_avg28_pct']:.0f}% lower"))
+    cut = a.get("error_cut_vs_avg28_pct")
+    if isinstance(cut, (int, float)) and math.isfinite(cut):
+        rows.append(("Error vs 28-day average (per model)", f"{cut:.0f}% " + ("lower" if cut >= 0 else "higher")))
     for n in summary.get("notes", []):
         rows.append(("Note", n))
     rows.append(("Made with", f"llm-forecast {summary.get('version', __version__)}"))
@@ -119,9 +120,33 @@ def _need(module: str, extra: str):
                           f"Install it with: pip install \"llm-forecast[{extra}]\"") from e
 
 
+def _atomic(path: str):
+    """A temporary name next to the target, so a failed export never leaves a broken file behind."""
+    root, ext = os.path.splitext(path)
+    return root + ".partial" + ext
+
+
 def to_excel(run: Dict, path: str, price: Optional[Dict] = None) -> str:
     _need("openpyxl", "excel")
     from openpyxl.styles import Alignment, Font
+    tmp = _atomic(path)
+    try:
+        try:
+            _write_excel(run, tmp, price, Alignment, Font)
+        except IndexError as e:
+            # openpyxl hides the real cause behind "At least one sheet must be visible"
+            # when a failure happens before the first sheet is written
+            if e.__context__ is not None:
+                raise e.__context__ from None
+            raise
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return path
+
+
+def _write_excel(run, path, price, Alignment, Font):
     with pd.ExcelWriter(path, engine="openpyxl") as xl:
         pd.DataFrame(_summary_rows(run["summary"]), columns=["Item", "Value"]).to_excel(
             xl, sheet_name="Summary", index=False)
@@ -132,6 +157,10 @@ def to_excel(run: Dict, path: str, price: Optional[Dict] = None) -> str:
             pd.DataFrame(_price_rows(price), columns=["Item", "Value"]).to_excel(
                 xl, sheet_name="Price check", index=False)
         for ws in xl.book.worksheets:
+            for row in ws.iter_rows():
+                for c in row:
+                    if c.data_type == "f":  # a model or account name that starts with = must stay text
+                        c.data_type = "s"
             for cell in ws[1]:
                 cell.font = Font(bold=True)
             ws.freeze_panes = "A2"
@@ -142,7 +171,6 @@ def to_excel(run: Dict, path: str, price: Optional[Dict] = None) -> str:
                 for row in ws.iter_rows(min_row=2, min_col=2, max_col=2):
                     for c in row:
                         c.alignment = Alignment(wrap_text=True, vertical="top")
-    return path
 
 
 # ----------------------------------------------------------------------------- HTML
@@ -258,6 +286,17 @@ def to_pdf(run: Dict, path: str, price: Optional[Dict] = None, label: str = "") 
                  fontsize=7, color="#4A5568")
         pdf.savefig(fig)
 
+    tmp = _atomic(path)
+    try:
+        _write_pdf(run, tmp, price, label, image_page, text_page, PdfPages)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return path
+
+
+def _write_pdf(run, path, price, label, image_page, text_page, PdfPages):
     with PdfPages(path) as pdf:
         if run["images"].get("card"):
             image_page(pdf, run["images"]["card"])
@@ -274,7 +313,6 @@ def to_pdf(run: Dict, path: str, price: Optional[Dict] = None, label: str = "") 
             if price["card"]:
                 image_page(pdf, price["card"])
             text_page(pdf, "Price check", _price_rows(price), [])
-    return path
 
 
 # ----------------------------------------------------------------------------- Parquet

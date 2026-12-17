@@ -277,3 +277,37 @@ def test_vendor_samples_hold_only_that_vendors_models():
     anthropic = pd.read_csv(SAMPLES / "anthropic_sample.csv")
     assert all(m.startswith("gpt") for m in openai["model"].unique())
     assert all(m.startswith("claude") for m in anthropic["model"].unique())
+
+
+def _flat_formula_csv(tmp_path):
+    rows = []
+    for d in pd.date_range("2026-01-01", periods=200):
+        for m in ["gpt-a", '=HYPERLINK("http://example.com","x")']:
+            for a in ("x", "y"):
+                rows.append({"date": d.date().isoformat(), "model": m, "tokens": 1_000_000, "account": a})
+    csv = tmp_path / "flat.csv"
+    pd.DataFrame(rows).to_csv(csv, index=False)
+    return csv
+
+
+def test_excel_keeps_formula_looking_names_as_text(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    csv = _flat_formula_csv(tmp_path)
+    main(["run", str(csv), "--next", "4w", "--out", str(tmp_path / "o"), "--export", "excel", "html", "pdf"])
+    wb = openpyxl.load_workbook(tmp_path / "o" / "llm_forecast.xlsx")
+    formulas = [c.coordinate for ws in wb for row in ws.iter_rows() for c in row if c.data_type == "f"]
+    assert formulas == []
+    assert (tmp_path / "o" / "llm_forecast_report.pdf").exists()
+
+
+def test_a_failed_export_leaves_no_partial_file(run_dir, tmp_path, monkeypatch):
+    pytest.importorskip("openpyxl")
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(pd.DataFrame, "to_excel", boom)
+    out = tmp_path / "x"
+    with pytest.raises(RuntimeError):
+        export_results(str(run_dir / "fc"), ["excel"], out=str(out))
+    assert list(out.iterdir()) == []
