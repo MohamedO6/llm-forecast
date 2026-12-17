@@ -4,9 +4,10 @@ Everything is reduced to one small table: date, provider, model, tokens, cost (o
 and account (optional: a team, project, workspace, API key or user).
 
 Supported automatically: OpenAI usage API (JSON or flattened CSV), Anthropic usage
-report (JSON or CSV), OpenRouter activity export or API, LiteLLM spend logs, Langfuse observations, FOCUS
-billing exports (AWS, Azure, Google Cloud and others), and any CSV, Excel, Parquet or
-JSON file whose columns can be matched by name or by an explicit mapping.
+report (JSON or CSV), OpenRouter activity export or API, LiteLLM spend logs, Langfuse observations,
+AWS Bedrock model invocation logs, FOCUS billing exports (AWS, Azure, Google Cloud
+and others), and any CSV, Excel, Parquet or JSON file whose columns can be matched
+by name or by an explicit mapping.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import glob
 import json
 import os
 import re
+import warnings
 from typing import Dict, Iterable, List, Optional, Union
 
 import numpy as np
@@ -81,6 +83,36 @@ def infer_provider(model: str) -> str:
     return "other"
 
 
+# Cross-Region inference profile IDs prefix the foundation model ID with a
+# geography: us.anthropic.claude-..., eu.meta.llama..., global.anthropic....
+_BEDROCK_PROFILE_PREFIXES = ("us", "eu", "apac", "ap", "au", "jp", "ca", "sa", "me", "af", "global")
+
+
+def _bedrock_model(model_id) -> tuple:
+    """(model, provider) from a Bedrock modelId.
+
+    The same model can be named three ways in invocation logs: a plain foundation
+    model ID (anthropic.claude-...), a cross-Region inference profile ID
+    (us.anthropic.claude-...) or a full ARN (arn:aws:bedrock:...:inference-profile/
+    us.anthropic.claude-... or ...:foundation-model/anthropic.claude-...). Normalise
+    all three to the foundation model ID so they group together; the provider is
+    the publisher prefix before the first dot, or "unknown" when there is none.
+    """
+    raw = str(model_id).strip()
+    m = raw
+    if m.lower().startswith("arn:"):
+        m = m.rsplit("/", 1)[-1] if "/" in m else ""
+    head, dot, _ = m.partition(".")
+    if dot and head.lower() in _BEDROCK_PROFILE_PREFIXES:
+        m = m[len(head) + 1:]
+    if not m:
+        return raw, "unknown"
+    if "." in m:
+        return m, m.split(".", 1)[0].lower() or "unknown"
+    provider = infer_provider(m)
+    return m, provider if provider != "other" else "unknown"
+
+
 # ----------------------------------------------------------------------------- files
 
 def _expand_paths(paths: Union[PathLike, Iterable[PathLike]]) -> List[str]:
@@ -104,6 +136,8 @@ def _expand_paths(paths: Union[PathLike, Iterable[PathLike]]) -> List[str]:
 def _flatten_buckets(obj) -> pd.DataFrame:
     """OpenAI and Anthropic usage APIs return {data: [{start, results: [...]}, ...]}."""
     buckets = obj.get("data", obj) if isinstance(obj, dict) else obj
+    if isinstance(buckets, list):
+        buckets = [_drop_bodies(b) for b in buckets]
     rows = []
     for b in buckets:
         if isinstance(b, dict) and isinstance(b.get("results"), list):
@@ -117,7 +151,66 @@ def _flatten_buckets(obj) -> pd.DataFrame:
     return pd.json_normalize(rows, sep="_")
 
 
+MAX_MODELS = 5000          # real exports hold tens to hundreds; a request id column holds thousands
+MAX_DATE_SPAN_DAYS = 20 * 366
+MAX_TOKENS_PER_ROW = 1e15   # a quadrillion tokens for one model in one period is not real usage
+
+
+def check_date_span(first, last) -> None:
+    """Refuse date ranges that cannot be real usage, such as a blank read as year 1."""
+    span = (pd.Timestamp(last) - pd.Timestamp(first)).days
+    if pd.Timestamp(first).year < 2000 or pd.Timestamp(last).year > 2100:
+        raise ValueError(
+            f"The dates run from {pd.Timestamp(first).date()} to {pd.Timestamp(last).date()}, outside the years "
+            "2000 to 2100. A date column was probably misread (a placeholder, a blank or a different kind of "
+            "number). Fix those rows, or point --map date=<column> at the right column.")
+    if span > MAX_DATE_SPAN_DAYS:
+        raise ValueError(
+            f"The dates run from {pd.Timestamp(first).date()} to {pd.Timestamp(last).date()}, "
+            f"which is over 20 years. A date column was probably misread (a placeholder such as "
+            f"0001-01-01 or a blank). Remove or fix those rows, or point --map date=<column> at the right column.")
+
+
+def _bedrock_account(arn) -> Optional[str]:
+    """The role or user name from a caller ARN, without the AWS account number or session name.
+
+    arn:aws:sts::123456789012:assumed-role/team-a/alice@example.com  ->  team-a
+    arn:aws:iam::123456789012:user/alice                             ->  alice
+    The session name is often a person's email, and the account number is not needed to separate callers.
+    """
+    text = str(arn).strip()
+    if not text.lower().startswith("arn:"):
+        return text
+    resource = text.split(":", 5)[-1]
+    parts = resource.split("/")
+    if parts[0] == "assumed-role" and len(parts) >= 2:
+        return parts[1]
+    if len(parts) >= 2:
+        return parts[-1]
+    return resource or text
+
+
+def _drop_bodies(rec):
+    """Bedrock invocation logs can hold the full prompt and response. They are not needed for token
+    counts, so they are dropped as each record is read and never held in the table."""
+    if isinstance(rec, dict):
+        for part, key in (("input", "inputBodyJson"), ("output", "outputBodyJson")):
+            if isinstance(rec.get(part), dict):
+                rec[part] = {k: v for k, v in rec[part].items() if k != key}
+    return rec
+
+
 def read_any(path: PathLike) -> pd.DataFrame:
+    try:
+        return _read_any(path)
+    except RecursionError:
+        raise ValueError(f"{path} is nested too deeply to read as usage data.") from None
+    except MemoryError:
+        raise ValueError(f"{path} is too large or too wide to read in the memory available. "
+                         "Split it into smaller files or keep only the date, model and token columns.") from None
+
+
+def _read_any(path: PathLike) -> pd.DataFrame:
     p = str(path)
     low = p.lower()
     if low.endswith((".csv.gz", ".csv.zip", ".tsv.gz")):
@@ -132,9 +225,10 @@ def read_any(path: PathLike) -> pd.DataFrame:
     if ext == "parquet":
         return pd.read_parquet(p)
     if ext == "jsonl":
-        return pd.json_normalize([json.loads(line) for line in open(p) if line.strip()], sep="_")
+        with open(p, encoding="utf-8-sig") as f:
+            return pd.json_normalize([_drop_bodies(json.loads(line)) for line in f if line.strip()], sep="_")
     if ext == "json":
-        with open(p) as f:
+        with open(p, encoding="utf-8-sig") as f:
             obj = json.load(f)
         return _flatten_buckets(obj)
     raise ValueError(f"Unsupported file type: {p}")
@@ -146,6 +240,8 @@ def detect_source(columns: Iterable[str]) -> str:
     cols = {_key(c) for c in columns}
     if {"consumedquantity", "chargeperiodstart"} <= cols or {"consumedquantity", "billedcost"} <= cols:
         return "focus"
+    if "schematype" in cols or {"modelid", "input_inputtokencount"} <= cols:
+        return "bedrock"
     if "uncached_input_tokens" in cols or "starting_at" in cols:
         return "anthropic"
     if "num_model_requests" in cols or "input_cached_tokens" in cols:
@@ -172,6 +268,32 @@ def _find(df: pd.DataFrame, field: str, mapping: Optional[Dict[str, str]] = None
         if alias in keyed:
             return keyed[alias]
     return None
+
+
+_HINT_WORDS = {
+    "date": ("date", "day", "time", "period", "month", "week", "start", "created", "at"),
+    "tokens": ("token", "count", "quantity", "usage", "units", "total", "volume"),
+}
+
+
+def _suggest(df: pd.DataFrame, field: str) -> str:
+    """One line naming the most likely column for a field and the exact option to use."""
+    words = _HINT_WORDS[field]
+    best = None
+    for c in df.columns:
+        low = _key(c)
+        if field == "tokens" and not pd.api.types.is_numeric_dtype(df[c]):
+            continue
+        if field == "date" and not (pd.api.types.is_datetime64_any_dtype(df[c]) or
+                                    not pd.api.types.is_numeric_dtype(df[c])):
+            continue
+        if any(w in low for w in words):
+            best = c
+            break
+    if best is None:
+        return ""
+    return (f" Closest match: '{best}'. Try --map {field}={best} on the command line, "
+            f"or mapping={{'{field}': '{best}'}} in Python.")
 
 
 def _blank(s: pd.Series) -> pd.Series:
@@ -219,7 +341,7 @@ def _account_series(df: pd.DataFrame, mapping: Optional[Dict[str, str]]) -> Opti
 def _parse_dates(s: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(s):
         unit = "ms" if s.dropna().astype(float).median() > 1e11 else "s"
-        return pd.to_datetime(s, unit=unit, utc=True).dt.tz_localize(None)
+        return pd.to_datetime(s, unit=unit, utc=True, errors="coerce").dt.tz_localize(None)
     txt = s.astype(str)
     parts = txt.str.extract(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})")
     dayfirst = False
@@ -245,23 +367,81 @@ def _focus_token_multiplier(unit: str) -> float:
 
 # ----------------------------------------------------------------------------- public
 
+def _is_frame(obj) -> bool:
+    """True for a table object rather than a path: a pandas DataFrame, or anything that can
+    hand over a pandas DataFrame (Polars, PyArrow, Spark, Dask, DuckDB, Vertica and similar)."""
+    if isinstance(obj, (str, os.PathLike, bytes)):
+        return False
+    if isinstance(obj, pd.DataFrame):
+        return True
+    return any(callable(getattr(obj, name, None))
+               for name in ("to_pandas", "toPandas", "compute", "df", "to_df", "__dataframe__"))
+
+
+def _to_pandas(obj) -> pd.DataFrame:
+    """Turn a table object into a pandas DataFrame. Lazy tables are pulled into memory, so
+    group them to one row per day, model and account first (see the README)."""
+    if isinstance(obj, pd.DataFrame):
+        return obj.copy()
+    for name in ("to_pandas", "toPandas", "compute", "df", "to_df"):
+        fn = getattr(obj, name, None)
+        if callable(fn):
+            try:
+                out = fn()
+            except TypeError:
+                continue
+            if isinstance(out, pd.DataFrame):
+                return out.copy()
+    if hasattr(obj, "__dataframe__"):
+        return pd.api.interchange.from_dataframe(obj.__dataframe__())
+    raise TypeError(f"Could not turn {type(obj).__name__} into a pandas DataFrame. "
+                    "Pass a pandas DataFrame, a file path, or call .to_pandas() yourself.")
+
+
+def _raw_tables(data):
+    """Yield (label, raw DataFrame) for a path, a list of paths, a table object, or a list mixing both."""
+    items = list(data) if isinstance(data, (list, tuple)) else [data]
+    if not any(_is_frame(i) for i in items):
+        for path in _expand_paths(data):
+            yield path, read_any(path)
+        return
+    for item in items:
+        if _is_frame(item):
+            yield "<table>", _to_pandas(item)
+        else:
+            for path in _expand_paths(item):
+                yield path, read_any(path)
+
+
 def load_tokens(paths, source: str = "auto", mapping: Optional[Dict[str, str]] = None,
                 freq: str = "D") -> pd.DataFrame:
     """Load token usage into columns: date, provider, model, tokens, cost.
 
-    paths   : file, list of files, folder or glob pattern
-    source  : 'auto' or one of openai, anthropic, openrouter, litellm, langfuse, focus, generic
+    paths   : file, list of files, folder or glob pattern, or a table object (a pandas
+              DataFrame, or anything with .to_pandas(), such as Polars, PyArrow, Spark, Dask
+              or DuckDB results), or a list mixing these
+    source  : 'auto' or one of openai, anthropic, openrouter, litellm, langfuse, bedrock, focus, generic
     mapping : optional {field: column}, fields date, model, provider, tokens,
               input_tokens, output_tokens, cost
     freq    : 'D' daily (default), 'W' weekly or 'MS' monthly aggregation
     """
     frames = []
-    for path in _expand_paths(paths):
-        raw = read_any(path)
+    for _label, raw in _raw_tables(paths):
         raw.columns = [str(c) for c in raw.columns]
         src = detect_source(raw.columns) if source == "auto" else source
         frames.append(_normalize_tokens(raw, src, mapping))
+    skipped = sum(f.attrs.get("unreadable_dates", 0) for f in frames)
+    if skipped:
+        seen = sum(f.attrs.get("rows_seen", 0) for f in frames)
+        warnings.warn(f"{skipped:,} of {seen:,} rows had a date that could not be read and were skipped. "
+                      "Run 'llm-forecast check <file>' to see how the date column was read.",
+                      UserWarning, stacklevel=2)
     df = pd.concat(frames, ignore_index=True)
+    if df.empty:
+        raise ValueError("No usable rows were found. Either the file has no data rows or none of the dates "
+                         "could be read. Run 'llm-forecast check <file>' to see how the columns were read.")
+    for col in ("tokens", "cost"):
+        df[col] = df[col].replace([np.inf, -np.inf], np.nan)   # "inf" text and overflow are not usage
     df["date"] = df["date"].dt.to_period({"D": "D", "W": "W", "MS": "M"}.get(freq, "D")).dt.start_time
     if "account" not in df or df["account"].nunique(dropna=True) < 2:
         df["account"] = None
@@ -271,6 +451,19 @@ def load_tokens(paths, source: str = "auto", mapping: Optional[Dict[str, str]] =
     skipped_cost = float(out.loc[empty, "cost"].sum()) if out["cost"].notna().any() else 0.0
     skipped_rows = int((empty & (out["cost"].fillna(0) > 0)).sum())
     out = out[~empty].sort_values(keys).reset_index(drop=True)
+    if out.empty:
+        raise ValueError(
+            f"No usable rows were found. {len(df)} rows had a readable date, but none had a token count above "
+            "zero. Run 'llm-forecast check <file>' to see which column was used for tokens.")
+    if not np.isfinite(out["tokens"]).all() or out["tokens"].max() > MAX_TOKENS_PER_ROW:
+        raise ValueError("The token counts are too large to be real usage (over a quadrillion for one model "
+                         "in one period). Check that the tokens column holds token counts and not ids or timestamps.")
+    check_date_span(out["date"].min(), out["date"].max())
+    n_models = out["model"].nunique()
+    if n_models > MAX_MODELS:
+        raise ValueError(f"The model column has {n_models:,} different values, which is more than {MAX_MODELS:,}. "
+                         "It probably holds request ids or other unique values. Point --map model=<column> at "
+                         "the column with model names.")
     out.attrs["sources"] = sorted({f.attrs.get("source", "generic") for f in frames})
     out.attrs["zero_token_spend"] = skipped_cost
     out.attrs["zero_token_rows"] = skipped_rows
@@ -313,12 +506,60 @@ def _normalize_tokens(raw: pd.DataFrame, src: str, mapping) -> pd.DataFrame:
         out["provider"] = df[prov_col].astype(str).str.lower() if prov_col else out["model"].map(infer_provider)
         out.attrs["source"] = "focus"
         return out
+    if src == "bedrock":
+        # AWS Bedrock model invocation logs (schema 1.0): one JSON record per request,
+        # token counts nested under input/output and flattened by read_any.
+        # https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html
+        keyed = {_key(c): c for c in df.columns}
+
+        def _counts(name: str) -> pd.Series:
+            col = keyed.get(name)
+            if col is None:
+                return pd.Series(np.nan, index=df.index, dtype=float)
+            return pd.to_numeric(df[col], errors="coerce")
+
+        # Cache reads and writes are reported as their own counts, separate from
+        # inputTokenCount, so total input is the sum of all three (nothing dropped,
+        # nothing double counted):
+        # https://docs.aws.amazon.com/bedrock/latest/userguide/monitoring-runtime-metrics.html
+        parts = pd.DataFrame({
+            "input": _counts("input_inputtokencount"),
+            "cache_read": _counts("input_cachereadinputtokencount"),
+            "cache_write": _counts("input_cachewriteinputtokencount"),
+            "output": _counts("output_outputtokencount"),
+        })
+        # min_count=1: a record with no token counts at all stays NaN (and is dropped
+        # by the tokens > 0 filter in load_tokens) instead of becoming a real zero.
+        tokens = parts.sum(axis=1, min_count=1)
+        date_col = _find(df, "date", mapping)
+        if date_col is None:
+            raise KeyError("Could not find a date column. Use --map date=<column>. "
+                           f"Columns found: {list(df.columns)}")
+        model_col = (mapping or {}).get("model") or keyed.get("modelid")
+        model_ids = df[model_col] if model_col else pd.Series("unknown", index=df.index)
+        normalised = [_bedrock_model(v) for v in model_ids.fillna("unknown")]
+        out = pd.DataFrame({
+            "date": _parse_dates(df[date_col]),
+            "model": [m for m, _ in normalised],
+            "tokens": tokens,
+            "cost": np.nan,
+        })
+        out["provider"] = [p for _, p in normalised]
+        acct_col = keyed.get("identity_arn")
+        out["account"] = (df[acct_col].map(lambda v: _bedrock_account(v) if pd.notna(v) else None)
+                          if acct_col else None)
+        unreadable = int(out["date"].isna().sum())
+        out = out.dropna(subset=["date"])
+        out.attrs["source"] = "bedrock"
+        out.attrs["unreadable_dates"] = unreadable
+        out.attrs["rows_seen"] = len(df)
+        return out
 
     date_col = _find(df, "date", mapping)
     model_col = _find(df, "model", mapping)
     if date_col is None:
         raise KeyError("Could not find a date column. Use --map date=<column>. "
-                       f"Columns found: {list(df.columns)}")
+                       f"Columns found: {list(df.columns)}.{_suggest(df, 'date')}")
     if model_col is None:
         df["__model"] = "all"
         model_col = "__model"
@@ -352,7 +593,7 @@ def _normalize_tokens(raw: pd.DataFrame, src: str, mapping) -> pd.DataFrame:
     else:
         raise KeyError("Could not find token columns. Use --map tokens=<column>, or "
                        "input_tokens=<column>,output_tokens=<column>. "
-                       f"Columns found: {list(df.columns)}")
+                       f"Columns found: {list(df.columns)}.{_suggest(df, 'tokens')}")
 
     cost_col = _find(df, "cost", mapping)
     prov_col = _find(df, "provider", mapping)
@@ -369,8 +610,11 @@ def _normalize_tokens(raw: pd.DataFrame, src: str, mapping) -> pd.DataFrame:
         out["provider"] = src
     out["provider"] = out["provider"].fillna(out["model"].map(infer_provider))
     out["account"] = _account_series(df, mapping)
+    unreadable = int(out["date"].isna().sum())
     out = out.dropna(subset=["date"])
     out.attrs["source"] = src
+    out.attrs["unreadable_dates"] = unreadable
+    out.attrs["rows_seen"] = len(df)
     return out
 
 

@@ -4,6 +4,8 @@
   llm-forecast check FILE                see how your file was read
   llm-forecast run FILE --next 8w        forecast tokens and spend, compare methods, show segments
   llm-forecast price-check               test whether your pricing keeps its margin at that usage
+  llm-forecast export                    save results as Excel, PDF, HTML or Parquet
+  llm-forecast init                      write a small template usage file to start from
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from importlib import resources
 import pandas as pd
 
 from . import __version__
+from .export import FORMATS as EXPORT_FORMATS, export_results
 from .forecast import forecast_tokens, parse_horizon
 from .price import PLANS, Plan, run_price_check
 from .readers import describe, load_tokens, parse_mapping
@@ -87,8 +90,17 @@ def _run_forecast(df, args, label=""):
         res.accounts = account_segments(df, min(res.total["horizon_days"], 28))
     paths = write_forecast(res, args.out, label or getattr(args, "label", "") or "")
     _print_forecast(res)
+    export_errors = []
+    for fmt in (getattr(args, "export", None) or []):
+        try:
+            paths.update({f"export_{k}": v for k, v in export_results(
+                args.out, [fmt], label=label or getattr(args, "label", "") or "").items()})
+        except ImportError as e:  # the forecast itself succeeded and is already written
+            export_errors.append(str(e))
     print("\nFiles:")
     _print_paths(paths)
+    for msg in export_errors:
+        print(f"\nThe forecast is saved, but one export was skipped: {msg}", file=sys.stderr)
     print("\nUseful? A star at github.com/azc21086/llm-forecast helps others find it. "
           "Citation: llm-forecast cite")
     return res
@@ -155,6 +167,9 @@ def cmd_price_check(args):
     cost_default = None
     if fc and fc["total"].get("spend_forecast"):
         cost_default = round(fc["total"]["spend_forecast"] / fc["total"]["tokens_forecast"] * 1e6, 4)
+    if args.cost is None and cost_default is None and not interactive:
+        raise ValueError("Missing your cost per million tokens ($). Pass it with --cost, or run the forecast "
+                         "with --prices (a CSV of model and price_per_million) so the cost comes from your forecast.")
     cost = args.cost if args.cost is not None else _ask(
         "Your cost per million tokens ($)" + (" (from your forecast)" if cost_default else ""), cost_default,
         interactive=interactive, lo=0)
@@ -226,6 +241,54 @@ BibTeX:
 }}"""
 
 
+def cmd_export(args):
+    paths = export_results(args.folder, args.to, price_check=args.price_check, out=args.out,
+                           label=args.label or "")
+    print("Files:")
+    _print_paths(paths)
+
+
+PRICES_TEMPLATE = """model,price_per_million
+gpt-4o,5.00
+claude-sonnet-4,6.00
+"""
+
+
+def _usage_template() -> str:
+    """200 days of made-up daily usage for two models and two teams, long enough to forecast and backtest."""
+    import datetime as dt
+    lines = ["date,model,tokens,account"]
+    start = dt.date(2026, 1, 1)
+    for d in range(200):
+        day = start + dt.timedelta(days=d)
+        week = 0.75 if day.weekday() >= 5 else 1.0
+        for model, base in (("gpt-4o", 1_200_000), ("claude-sonnet-4", 800_000)):
+            for team, share in (("team-a", 1.0), ("team-b", 0.45)):
+                tokens = int(base * share * week * (1 + 0.004 * d))
+                lines.append(f"{day.isoformat()},{model},{tokens},{team}")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_init(args):
+    os.makedirs(args.folder, exist_ok=True)
+    wrote = []
+    for name, text in (("my_usage_export.csv", _usage_template()), ("prices.csv", PRICES_TEMPLATE)):
+        path = os.path.join(args.folder, name)
+        if os.path.exists(path) and not args.force:
+            print(f"Kept your existing {path} (use --force to replace it).")
+            continue
+        with open(path, "w") as f:
+            f.write(text)
+        wrote.append(path)
+    for path in wrote:
+        print(f"Wrote {path}")
+    here = args.folder.rstrip("/\\") or "."
+    print("\nThese are examples with made-up numbers (200 days, two models, two teams). Replace the rows with your own export, "
+          "keeping the column names (or name yours with --map), then:\n"
+          f"  llm-forecast check {here}/my_usage_export.csv\n"
+          f"  llm-forecast run {here}/my_usage_export.csv --prices {here}/prices.csv --next 8w")
+
+
 def cmd_cite(args):
     print(CITATION_TEXT.format(version=__version__))
 
@@ -282,9 +345,25 @@ def main(argv=None):
     r.add_argument("--no-compare", action="store_true", help="skip Holt-Winters and the linear trend")
     r.add_argument("--with-ml", action="store_true", help="also compare gradient boosting (needs scikit-learn)")
     r.add_argument("--no-accounts", action="store_true", help="skip account segments")
+    r.add_argument("--export", nargs="+", choices=list(EXPORT_FORMATS),
+                   help="also save as excel, pdf, html or parquet")
     r.add_argument("--out", default="results/llm_forecast")
     r.add_argument("--label", help="label printed on the report and card")
     r.set_defaults(func=cmd_run)
+
+    ex = sub.add_parser("export", help="save results as an Excel workbook, PDF, HTML page or Parquet files")
+    ex.add_argument("folder", nargs="?", default="results/llm_forecast", help="folder of a run (default results/llm_forecast)")
+    ex.add_argument("--to", nargs="+", choices=list(EXPORT_FORMATS), default=["excel", "pdf", "html"],
+                    help="formats to write (default excel pdf html)")
+    ex.add_argument("--price-check", help="folder of a price check to include, such as results/price_check")
+    ex.add_argument("--out", help="where to write (default: inside the run folder)")
+    ex.add_argument("--label", help="label printed on the report")
+    ex.set_defaults(func=cmd_export)
+
+    it = sub.add_parser("init", help="write a small template usage file and price file to start from")
+    it.add_argument("folder", nargs="?", default=".", help="where to write them (default: here)")
+    it.add_argument("--force", action="store_true", help="replace files that already exist")
+    it.set_defaults(func=cmd_init)
 
     ct = sub.add_parser("cite", help="print the citation (plain text and BibTeX)")
     ct.set_defaults(func=cmd_cite)
@@ -314,10 +393,14 @@ def main(argv=None):
         parse_horizon(args.next)
     try:
         args.func(args)
-    except (KeyError, ValueError, FileNotFoundError) as e:
-        print(f"\nCould not run: {e}", file=sys.stderr)
-        print("Tip: 'llm-forecast check <file>' shows how your columns were read; add --map if one was missed.",
-              file=sys.stderr)
+    except (KeyError, ValueError, FileNotFoundError, ImportError, MemoryError) as e:
+        msg = e.args[0] if isinstance(e, KeyError) and e.args else e
+        if isinstance(e, MemoryError):
+            msg = "Not enough memory for this input. Try a smaller file or fewer columns and models."
+        print(f"\nCould not run: {msg}", file=sys.stderr)
+        if isinstance(e, KeyError):
+            print("Tip: 'llm-forecast check <file>' shows how your columns were read; add --map if one was missed.",
+                  file=sys.stderr)
         sys.exit(2)
 
 

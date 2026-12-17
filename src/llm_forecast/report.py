@@ -73,8 +73,48 @@ def _plt():
         return None
 
 
+def _md(s) -> str:
+    """Make a name safe inside a Markdown table or line: no line breaks, pipes or raw tags."""
+    s = " ".join(str(s).split())
+    s = s if len(s) <= 160 else s[:157] + "..."
+    return s.replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _tx(s) -> str:
-    return str(s).replace("$", r"\$")
+    s = str(s)
+    s = s if len(s) <= 160 else s[:157] + "..."     # very long names break the text renderer
+    return s.replace("$", r"\$")
+
+
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(df: pd.DataFrame) -> pd.DataFrame:
+    """Prefix a quote on text cells a spreadsheet would read as a formula (for example a name that
+    starts with =). Numbers, including negative ones, are left alone."""
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith("str"):
+            def fix(v):
+                if isinstance(v, str) and v.startswith(_FORMULA_START):
+                    try:
+                        float(v)
+                        return v
+                    except ValueError:
+                        return "'" + v
+                return v
+            out[col] = out[col].map(fix)
+    return out
+
+
+def csv_unsafe(df: pd.DataFrame) -> pd.DataFrame:
+    """Undo csv_safe when a run's CSV files are read back."""
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith("str"):
+            out[col] = out[col].map(
+                lambda v: v[1:] if isinstance(v, str) and v.startswith("'") and v[1:2] and v[1:].startswith(_FORMULA_START) else v)
+    return out
 
 
 # ============================================================================ forecast
@@ -82,14 +122,14 @@ def _tx(s) -> str:
 def write_forecast(res, out_dir: str, label: str = "") -> Dict[str, str]:
     os.makedirs(out_dir, exist_ok=True)
     paths = {}
-    res.models.to_csv(p := os.path.join(out_dir, "forecast_models.csv"), index=False); paths["models"] = p
-    res.providers.to_csv(p := os.path.join(out_dir, "forecast_providers.csv"), index=False); paths["providers"] = p
-    res.comparison.to_csv(p := os.path.join(out_dir, "method_comparison.csv"), index=False); paths["comparison"] = p
-    res.stages.to_csv(p := os.path.join(out_dir, "model_stages.csv"), index=False); paths["stages"] = p
+    csv_safe(res.models).to_csv(p := os.path.join(out_dir, "forecast_models.csv"), index=False); paths["models"] = p
+    csv_safe(res.providers).to_csv(p := os.path.join(out_dir, "forecast_providers.csv"), index=False); paths["providers"] = p
+    csv_safe(res.comparison).to_csv(p := os.path.join(out_dir, "method_comparison.csv"), index=False); paths["comparison"] = p
+    csv_safe(res.stages).to_csv(p := os.path.join(out_dir, "model_stages.csv"), index=False); paths["stages"] = p
     acc = res.accounts if isinstance(res.accounts, dict) and "table" in res.accounts else None
     if acc:
-        acc["table"].to_csv(p := os.path.join(out_dir, "account_segments.csv"), index=False); paths["account_segments"] = p
-        acc["current"].to_csv(p := os.path.join(out_dir, "accounts_now.csv"), index=False); paths["accounts_now"] = p
+        csv_safe(acc["table"]).to_csv(p := os.path.join(out_dir, "account_segments.csv"), index=False); paths["account_segments"] = p
+        csv_safe(acc["current"]).to_csv(p := os.path.join(out_dir, "accounts_now.csv"), index=False); paths["accounts_now"] = p
     summary = {"tool": "llm-forecast", "version": __version__, "method": METHOD,
                "total": res.total, "accuracy": res.accuracy, "parameters": res.params, "notes": res.notes,
                "method_comparison": res.comparison.to_dict("records"), "model_stages": res.stages.to_dict("records"),
@@ -125,9 +165,9 @@ def _forecast_md(res, out_dir, label) -> str:
           f"{p.get('launch_lift_u', 1):.2f}, {p.get('launch_lift_source', 'n/a')}; launch chance "
           f"{p.get('launch_prob_rho', 0):.0%}, {p.get('launch_prob_source', 'n/a')})", ""]
     if t["fading_models"]:
-        L.append(f"**Fading:** {', '.join(t['fading_models'])}  ")
+        L.append(f"**Fading:** {', '.join(_md(m) for m in t['fading_models'])}  ")
     if t["ramping_models"]:
-        L.append(f"**New, young or ramping:** {', '.join(t['ramping_models'])}")
+        L.append(f"**New, young or ramping:** {', '.join(_md(m) for m in t['ramping_models'])}")
 
     if len(res.comparison):
         L += ["", "## How it compares with other methods on your history", "",
@@ -184,9 +224,9 @@ def _forecast_md(res, out_dir, label) -> str:
               f"(28-day average {pct(rc['error_28d_avg_all'], 1)}, recent level {pct(rc['error_recent_level_all'], 1)}, "
               f"recent level for declining accounts only {pct(rc['error_switch_declining_to_recent'], 1)})."]
         if acc["declining_now"]:
-            L.append(f"\n**Declining now:** {', '.join(acc['declining_now'])}")
+            L.append(f"\n**Declining now:** {', '.join(_md(m) for m in acc['declining_now'])}")
         if acc["ramping_now"]:
-            L.append(f"\n**Ramping now:** {', '.join(acc['ramping_now'])}")
+            L.append(f"\n**Ramping now:** {', '.join(_md(m) for m in acc['ramping_now'])}")
     elif acc and "note" in acc:
         L += ["", "## Account segments", "", acc["note"]]
 
@@ -194,7 +234,7 @@ def _forecast_md(res, out_dir, label) -> str:
           "|---|---|---|---|---|---|---|"]
     for r in res.models.head(30).itertuples():
         ch = f"{r.change_vs_recent_pct:+.0f}%" if pd.notna(r.change_vs_recent_pct) else "new"
-        L.append(f"| {r.provider} | {r.model} | {r.stage} | {fmt_tokens(r.forecast)} | {fmt_tokens(r.low)} | "
+        L.append(f"| {_md(r.provider)} | {_md(r.model)} | {r.stage} | {fmt_tokens(r.forecast)} | {fmt_tokens(r.low)} | "
                  f"{fmt_tokens(r.high)} | {ch} |")
     if res.notes:
         L += ["", "## Notes", ""] + [f"- {n}" for n in res.notes]
