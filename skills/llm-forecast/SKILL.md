@@ -9,7 +9,7 @@ Run the `llm-forecast` tool instead of estimating forecasts or margins yourself.
 
 ## Before installing and reading data
 
-- Install the fixed release only: `pip install llm-forecast==0.1.0`, preferably inside a virtual environment. The `--with-ml` option also needs `scikit-learn`.
+- Install the fixed release only: `pip install llm-forecast==0.1.1`, preferably inside a virtual environment. The `--with-ml` option also needs `scikit-learn`.
 - On the user's own machine, get their approval before any install.
 - Let the user know that printed results, and any file you open to explain them, are added to the chat. Ask them to strip names, email addresses and API keys from the export beforehand.
 
@@ -17,12 +17,13 @@ Run the `llm-forecast` tool instead of estimating forecasts or margins yourself.
 
 1. Install if needed, following the rules under Before installing and reading data.
 2. Check the data first: `llm-forecast check <file>`. Confirm the date range, models, accounts and totals with the user. If a column was missed, rerun with `--map date=<col>,model=<col>,tokens=<col>,account=<col>`.
-3. Forecast: `llm-forecast run <file> --next <30d|8w|3m> --out results/llm_forecast`.
+3. Before forecasting, ask for per-model prices (`model,price_per_million`) or the user's own cost per million tokens. Pass them with `--prices prices.csv` to get spend and let the price check take its cost from the forecast. Without prices, report tokens only and say that spend needs prices.
+4. Forecast: `llm-forecast run <file> --next <30d|8w|3m> --out results/llm_forecast [--prices prices.csv]`.
    - If a model launch is announced, add `--launch-prob 1`; if none is expected, `--launch-prob 0`.
-4. Price check (when the user sells a product built on LLMs): `llm-forecast price-check --from results/llm_forecast --plan <seat|credits|usage|commit> --price <P> --units <N> --target-margin 0.3 --yes`, adding `--included` and `--overage` for credits or commits.
-5. Read `results/llm_forecast/summary.json` (and `results/price_check/price_check.json`) and report:
+5. Price check (when the user sells a product built on LLMs): `llm-forecast price-check --from results/llm_forecast --plan <seat|credits|usage|commit> --price <P> --units <N> --target-margin 0.3 --yes`, adding `--included` and `--overage` for credits or commits. The price check splits the forecast usage across the paying units and tests light and heavy users at 0.5x and 2x of the average by default. Tell the user that real accounts vary and that this is a margin test, not a customer forecast.
+6. Read `results/llm_forecast/summary.json` (and `results/price_check/price_check.json`) and report:
    - expected tokens and spend with the low to high range
-   - the method comparison: which method was best per model, per provider and on the total, and whether differences are significant (p-value below 0.05)
+   - the method comparison: which method was best per model, per provider and on the total, and whether differences are significant (p-value below 0.05; skip this when the field is blank)
    - model stages and account segments now, especially fading models and declining accounts
    - the price-check status, headline and options
    - every note in `notes`
