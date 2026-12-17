@@ -22,7 +22,7 @@ from typing import Dict, Iterable, List, Optional
 import pandas as pd
 
 from . import __version__
-from .report import fmt_money, fmt_tokens, pct
+from .report import csv_unsafe, fmt_money, fmt_tokens, pct
 
 FORMATS = ("excel", "pdf", "html", "parquet")
 
@@ -49,7 +49,7 @@ def _read_run(folder: str) -> Dict:
         p = os.path.join(folder, fname)
         if os.path.exists(p) and os.path.getsize(p) > 2:  # a table with no rows is written empty
             try:
-                tables[name] = pd.read_csv(p)
+                tables[name] = csv_unsafe(pd.read_csv(p))
             except pd.errors.EmptyDataError:
                 continue
     images = {k: os.path.join(folder, v) for k, v in (("chart", "chart.png"), ("card", "card.png"))

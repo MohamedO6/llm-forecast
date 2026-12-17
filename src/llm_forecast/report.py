@@ -86,19 +86,50 @@ def _tx(s) -> str:
     return s.replace("$", r"\$")
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(df: pd.DataFrame) -> pd.DataFrame:
+    """Prefix a quote on text cells a spreadsheet would read as a formula (for example a name that
+    starts with =). Numbers, including negative ones, are left alone."""
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith("str"):
+            def fix(v):
+                if isinstance(v, str) and v.startswith(_FORMULA_START):
+                    try:
+                        float(v)
+                        return v
+                    except ValueError:
+                        return "'" + v
+                return v
+            out[col] = out[col].map(fix)
+    return out
+
+
+def csv_unsafe(df: pd.DataFrame) -> pd.DataFrame:
+    """Undo csv_safe when a run's CSV files are read back."""
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith("str"):
+            out[col] = out[col].map(
+                lambda v: v[1:] if isinstance(v, str) and v.startswith("'") and v[1:2] and v[1:].startswith(_FORMULA_START) else v)
+    return out
+
+
 # ============================================================================ forecast
 
 def write_forecast(res, out_dir: str, label: str = "") -> Dict[str, str]:
     os.makedirs(out_dir, exist_ok=True)
     paths = {}
-    res.models.to_csv(p := os.path.join(out_dir, "forecast_models.csv"), index=False); paths["models"] = p
-    res.providers.to_csv(p := os.path.join(out_dir, "forecast_providers.csv"), index=False); paths["providers"] = p
-    res.comparison.to_csv(p := os.path.join(out_dir, "method_comparison.csv"), index=False); paths["comparison"] = p
-    res.stages.to_csv(p := os.path.join(out_dir, "model_stages.csv"), index=False); paths["stages"] = p
+    csv_safe(res.models).to_csv(p := os.path.join(out_dir, "forecast_models.csv"), index=False); paths["models"] = p
+    csv_safe(res.providers).to_csv(p := os.path.join(out_dir, "forecast_providers.csv"), index=False); paths["providers"] = p
+    csv_safe(res.comparison).to_csv(p := os.path.join(out_dir, "method_comparison.csv"), index=False); paths["comparison"] = p
+    csv_safe(res.stages).to_csv(p := os.path.join(out_dir, "model_stages.csv"), index=False); paths["stages"] = p
     acc = res.accounts if isinstance(res.accounts, dict) and "table" in res.accounts else None
     if acc:
-        acc["table"].to_csv(p := os.path.join(out_dir, "account_segments.csv"), index=False); paths["account_segments"] = p
-        acc["current"].to_csv(p := os.path.join(out_dir, "accounts_now.csv"), index=False); paths["accounts_now"] = p
+        csv_safe(acc["table"]).to_csv(p := os.path.join(out_dir, "account_segments.csv"), index=False); paths["account_segments"] = p
+        csv_safe(acc["current"]).to_csv(p := os.path.join(out_dir, "accounts_now.csv"), index=False); paths["accounts_now"] = p
     summary = {"tool": "llm-forecast", "version": __version__, "method": METHOD,
                "total": res.total, "accuracy": res.accuracy, "parameters": res.params, "notes": res.notes,
                "method_comparison": res.comparison.to_dict("records"), "model_stages": res.stages.to_dict("records"),

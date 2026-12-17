@@ -166,3 +166,45 @@ def test_utf8_bom_json_is_read(tmp_path):
     rows = table().to_dict("records")
     f.write_text(json.dumps(rows), encoding="utf-8-sig")
     assert len(load_tokens(str(f))) > 0
+
+
+# ----------------------------------------------------------------------------- spreadsheet formulas in CSV
+
+def test_csv_outputs_do_not_hold_formula_looking_names(tmp_path):
+    import csv
+    names = ('=HYPERLINK("http://x","y")', "+cmd", "@SUM(1)", "-2+3", "gpt-a")
+    src = tmp_path / "u.csv"
+    table(models=names).to_csv(src, index=False)
+    out = tmp_path / "o"
+    main(["run", str(src), "--next", "4w", "--out", str(out)])
+    for f in ("forecast_models.csv", "forecast_providers.csv", "model_stages.csv", "method_comparison.csv"):
+        for row in csv.DictReader(open(out / f)):
+            for v in row.values():
+                try:
+                    float(v)
+                except ValueError:
+                    assert not v.startswith(("=", "+", "@", "-")), (f, v)
+    assert any(r["model"] == "gpt-a" for r in csv.DictReader(open(out / "forecast_models.csv")))
+
+
+def test_numbers_and_normal_names_are_untouched_in_csv(tmp_path):
+    from llm_forecast.report import csv_safe, csv_unsafe
+    df = pd.DataFrame({"model": ["gpt-4o", "-5", "=x"], "n": [-1.0, 2.0, 3.0]})
+    safe = csv_safe(df)
+    assert list(safe["model"]) == ["gpt-4o", "-5", "'=x"]
+    assert list(safe["n"]) == [-1.0, 2.0, 3.0]
+    assert list(csv_unsafe(safe)["model"]) == ["gpt-4o", "-5", "=x"]
+
+
+def test_excel_export_shows_the_original_name_not_the_prefix(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    from llm_forecast import export_results
+    src = tmp_path / "u.csv"
+    table(models=("=cmd", "gpt-a")).to_csv(src, index=False)
+    out = tmp_path / "o"
+    main(["run", str(src), "--next", "4w", "--out", str(out)])
+    paths = export_results(str(out), formats=("excel",))
+    wb = openpyxl.load_workbook(paths["excel"])
+    values = [c.value for row in wb["Models"].iter_rows() for c in row]
+    assert "=cmd" in values and "'=cmd" not in values
+    assert all(c.data_type != "f" for row in wb["Models"].iter_rows() for c in row)
