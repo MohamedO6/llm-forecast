@@ -5,7 +5,7 @@ This plugin lets Claude use llm-forecast, an open-source Python tool by Ankit Ch
 ## What it runs and uses
 
 - Runs the llm-forecast tool, release 0.1.1 only, on files you name, and writes reports to a results folder. For a spend forecast, Claude asks for a small file of per-model prices.
-- Sets nothing up by itself. If the tool is not already available where Claude runs code, Claude tells you, links the setup steps on the project page and asks before adding anything to your computer. When it is set up, the tool and its own dependencies come from the public Python package index.
+- Sets nothing up by itself. If the tool is not already available where Claude runs code, Claude tells you, points you to the project page for the setup steps and asks before adding anything to your computer. When it is set up, the tool and its own dependencies come from the public Python package index.
 - Contains no hooks, servers or bundled code, and needs no accounts or logins.
 
 ## Your data
@@ -26,6 +26,6 @@ Python 3.10 or later, and an environment where Claude can run code.
 
 Gains over the recent usage level are modest and depend on how fast models turn over. On stable usage a simpler method can do as well.
 
-Source, method and issues: https://github.com/azc21086/llm-forecast
+Source, method and issues are on the project page listed with this plugin.
 
 License: MIT
