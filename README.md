@@ -8,6 +8,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24765489.svg)](https://doi.org/10.5281/zenodo.24765489)
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/azc21086/llm-forecast/blob/main/notebooks/quickstart.ipynb)
 [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://www.kaggle.com/code/ankitchopra86/forecast-llm-tokens)
+[![Try it on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Try%20it%20in%20your%20browser-Hugging%20Face-yellow)](https://huggingface.co/spaces/Azc21086/llm-forecast)
 
 ![llm-forecast: forecast LLM tokens and spend, read your usage exports, track models that fade and ramp, then test your pricing](https://raw.githubusercontent.com/azc21086/llm-forecast/main/docs/banner.png)
 
@@ -23,7 +24,7 @@ The demo runs on a bundled synthetic usage log (no real company data) and writes
 Other ways to try it, with nothing to set up first:
 
 - **No install:** `uvx llm-forecast demo` (with [uv](https://docs.astral.sh/uv/)) or `pipx run llm-forecast demo`.
-- **In a browser:** the Colab and Kaggle buttons above, or the static Space in `space/`, which runs entirely in your browser tab.
+- **In a browser:** the Colab and Kaggle buttons above, or the [Hugging Face Space](https://huggingface.co/spaces/Azc21086/llm-forecast), which runs entirely in your browser tab (its source is in `space/`).
 - **With your own file, from a template:** `llm-forecast init` writes a small usage file and a price file to start from.
 - **With a sample export from your vendor:** download one from the [`examples/samples`](https://github.com/azc21086/llm-forecast/tree/main/examples/samples) folder (OpenAI, Anthropic, OpenRouter, LiteLLM, Langfuse and FOCUS).
 
