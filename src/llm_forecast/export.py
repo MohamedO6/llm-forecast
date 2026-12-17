@@ -140,22 +140,33 @@ def _discard(path: str) -> None:
             gc.collect()
 
 
+def _write_atomic(path: str, write, unwrap_index_error: bool = False) -> None:
+    """Write to a temporary file and move it into place. On any failure the temporary file is
+    removed and the real error is raised. The error's stack is released first, because on Windows
+    it still holds the half-written file open."""
+    tmp = _atomic(path)
+    err = None
+    try:
+        write(tmp)
+    except BaseException as e:      # re-raised below, after the file handle is released
+        err = e
+        # openpyxl hides the real cause behind "At least one sheet must be visible"
+        if unwrap_index_error and isinstance(e, IndexError) and e.__context__ is not None:
+            err = e.__context__
+    if err is None:
+        os.replace(tmp, path)
+        return
+    err.__traceback__ = None
+    if err.__context__ is not None:
+        err.__context__.__traceback__ = None
+    _discard(tmp)
+    raise err
+
+
 def to_excel(run: Dict, path: str, price: Optional[Dict] = None) -> str:
     _need("openpyxl", "excel")
     from openpyxl.styles import Alignment, Font
-    tmp = _atomic(path)
-    try:
-        try:
-            _write_excel(run, tmp, price, Alignment, Font)
-        except IndexError as e:
-            # openpyxl hides the real cause behind "At least one sheet must be visible"
-            # when a failure happens before the first sheet is written
-            if e.__context__ is not None:
-                raise e.__context__ from None
-            raise
-        os.replace(tmp, path)
-    finally:
-        _discard(tmp)
+    _write_atomic(path, lambda tmp: _write_excel(run, tmp, price, Alignment, Font), unwrap_index_error=True)
     return path
 
 
@@ -301,12 +312,7 @@ def to_pdf(run: Dict, path: str, price: Optional[Dict] = None, label: str = "") 
                  fontsize=7, color="#4A5568")
         pdf.savefig(fig)
 
-    tmp = _atomic(path)
-    try:
-        _write_pdf(run, tmp, price, label, image_page, text_page, PdfPages)
-        os.replace(tmp, path)
-    finally:
-        _discard(tmp)
+    _write_atomic(path, lambda tmp: _write_pdf(run, tmp, price, label, image_page, text_page, PdfPages))
     return path
 
 
