@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   test:
-    name: unit tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    name: ${{ matrix.os == 'ubuntu-latest' && format('unit tests (Python {0})', matrix.python-version) || format('unit tests ({0}, Python {1})', matrix.os, matrix.python-version) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
