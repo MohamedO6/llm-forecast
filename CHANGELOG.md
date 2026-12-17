@@ -35,6 +35,8 @@ Safer with odd or broken input (found by a hostile-input test run)
 - Negative or infinite prices, and a prices file without `model` and `price_per_million`, are refused. A price of zero is allowed.
 - Very long model names no longer crash the chart or PDF; names are shortened in drawings only, never in the tables.
 - Model and provider names are escaped in `report.md`, so a pipe, line break or tag in a name cannot break a table or inject markup.
+- CSV outputs put a quote in front of text that starts with `=`, `+`, `-` or `@`, so a spreadsheet cannot read a name as a formula. Numbers are untouched, and the Excel export shows names as written.
+- A failed export cleans up its partial file on Windows too, and shows the real error. Tests now run on Windows and macOS as well as Linux.
 - Deeply nested JSON and out-of-memory conditions stop with a plain message instead of a traceback.
 
 ## 0.1.0
