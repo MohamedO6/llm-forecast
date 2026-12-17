@@ -1,6 +1,6 @@
 {
   "name": "llm-forecast",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Forecast LLM token use and spend with ranges as models change, compare methods on your own history, and check whether pricing keeps its margin.",
   "author": { "name": "Ankit Chopra" },
   "homepage": "https://github.com/azc21086/llm-forecast",
