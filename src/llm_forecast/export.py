@@ -126,6 +126,20 @@ def _atomic(path: str):
     return root + ".partial" + ext
 
 
+def _discard(path: str) -> None:
+    """Remove a temporary file. On Windows the file can still be held open for a moment after a
+    failure, so release what Python still holds and try again; never hide the real error."""
+    import gc
+    for _ in range(3):
+        if not os.path.exists(path):
+            return
+        try:
+            os.remove(path)
+            return
+        except OSError:
+            gc.collect()
+
+
 def to_excel(run: Dict, path: str, price: Optional[Dict] = None) -> str:
     _need("openpyxl", "excel")
     from openpyxl.styles import Alignment, Font
@@ -141,8 +155,7 @@ def to_excel(run: Dict, path: str, price: Optional[Dict] = None) -> str:
             raise
         os.replace(tmp, path)
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        _discard(tmp)
     return path
 
 
@@ -293,8 +306,7 @@ def to_pdf(run: Dict, path: str, price: Optional[Dict] = None, label: str = "") 
         _write_pdf(run, tmp, price, label, image_page, text_page, PdfPages)
         os.replace(tmp, path)
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        _discard(tmp)
     return path
 
 
