@@ -306,6 +306,10 @@ def export_results(folder: str, formats: Iterable[str] = ("excel", "pdf", "html"
     bad = [f for f in formats if f not in FORMATS]
     if bad:
         raise ValueError(f"Unknown format {bad[0]!r}. Choose from: {', '.join(FORMATS)}.")
+    if "excel" in formats:
+        _need("openpyxl", "excel")  # check up front so nothing is half written
+    if "parquet" in formats:
+        _need("pyarrow", "parquet")
     run, price = _read_run(folder), _read_price(price_check)
     out = out or folder
     os.makedirs(out, exist_ok=True)

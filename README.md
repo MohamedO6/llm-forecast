@@ -25,7 +25,7 @@ Other ways to try it, with nothing to set up first:
 - **No install:** `uvx llm-forecast demo` (with [uv](https://docs.astral.sh/uv/)) or `pipx run llm-forecast demo`.
 - **In a browser:** the Colab and Kaggle buttons above, or the static Space in `space/`, which runs entirely in your browser tab.
 - **With your own file, from a template:** `llm-forecast init` writes a small usage file and a price file to start from.
-- **With a sample export from your vendor:** see `examples/samples/` (OpenAI, Anthropic, OpenRouter, LiteLLM, Langfuse and FOCUS).
+- **With a sample export from your vendor:** download one from the [`examples/samples`](https://github.com/azc21086/llm-forecast/tree/main/examples/samples) folder (OpenAI, Anthropic, OpenRouter, LiteLLM, Langfuse and FOCUS).
 
 ## Commands
 
@@ -72,7 +72,7 @@ from llm_forecast import load_tokens, forecast_tokens
 
 usage = load_tokens("my_usage.csv")     # a file, a folder, or a table (see below)
 result = forecast_tokens(usage, "8w")
-result.total                            # expected tokens and spend with low to high range
+result.total                            # expected tokens with low to high range (spend too, when costs or prices are known)
 result.tables()                         # models, providers, comparison, stages as pandas DataFrames
 ```
 
@@ -82,6 +82,7 @@ result.tables()                         # models, providers, comparison, stages 
 import duckdb
 from llm_forecast import load_tokens, forecast_tokens
 
+# Replace llm_calls and the column names with your own table.
 daily = duckdb.sql("""
     select date_trunc('day', created_at) as date, model, team as account, sum(total_tokens) as tokens
     from llm_calls group by all""")
@@ -94,7 +95,7 @@ Any SQL result works the same way, with the query run by your own connection, so
 
 ```bash
 llm-forecast run my_usage.csv --next 8w --export excel pdf html
-llm-forecast export --price-check results/price_check --to excel pdf html parquet
+llm-forecast export --price-check results/price_check --to excel pdf html   # add parquet if you installed that extra
 ```
 
 | Format | What you get | Needs |
@@ -104,7 +105,7 @@ llm-forecast export --price-check results/price_check --to excel pdf html parque
 | HTML | One self-contained page with the chart and tables, nothing loaded from the web | nothing extra |
 | Parquet | The result tables as Parquet files | `pip install "llm-forecast[parquet]"` |
 
-`pip install "llm-forecast[all]"` adds all the optional parts. From Python: `from llm_forecast import export_results`. Exports are built from the files a run wrote, so the numbers match the run exactly.
+`pip install "llm-forecast[all]"` adds all the optional parts. From Python: `from llm_forecast import export_results`. Exports are built from the files a run wrote, so the numbers match the run exactly. A tab or file is left out when there is nothing to put in it, for example the Methods tab when the history is too short for a backtest. If an optional package is missing, the forecast is still saved and the message says which extra to install.
 
 ## What `run` shows you
 
@@ -135,7 +136,7 @@ llm-forecast price-check
 
 ![Price check card](https://raw.githubusercontent.com/azc21086/llm-forecast/main/docs/card_price_check.png)
 
-It asks a few questions (how you charge, price, allowance, overage, seats, target margin), takes usage and your cost per token from the forecast, and runs the alignment test:
+It asks a few questions (how you charge, price, allowance, overage, seats, target margin), takes usage from the forecast, and runs the alignment test. Your cost per million tokens is taken from the forecast when you ran it with `--prices`; otherwise enter it, or pass `--cost 1.5` (for example) when scripting.
 
 - **Level test:** at expected usage, does price cover cost?
 - **Metric test:** as usage rises to heavy, does revenue grow at least as fast as cost? If not, the price metric is not aligned with the cost driver, and margin leaks as customers use more.

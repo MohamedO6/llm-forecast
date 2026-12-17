@@ -16,14 +16,16 @@ Results out
 - `result.tables()` returns every result table as a pandas DataFrame.
 
 Easier first try
-- New `llm-forecast init` command writes a template usage file and price file.
+- New `llm-forecast init` command writes a template usage file (200 days, two models, two teams) and price file, long enough to forecast and compare methods straight away.
 - Sample exports for each supported vendor in `examples/samples/`.
 - A static page in `space/` that runs the tool in the browser, for a Hugging Face Space.
 - README: Python and warehouse quickstarts, no-install commands, and optional extras (`excel`, `parquet`, `ml`, `all`).
 
 Clearer messages
 - The price check now says plainly that it needs a cost per million tokens, and the two ways to give it.
-- When significance tests cannot be run because the backtest is short, the notes say so.
+- When significance tests cannot be run, or the history is too short for a backtest, the notes say so.
+- If an optional package is missing for an export, the forecast is still printed and saved, and the message names the extra to install. Exports check their packages before writing anything.
+- Error messages no longer show stray quotes, and the column tip appears only for column errors.
 
 ## 0.1.0
 

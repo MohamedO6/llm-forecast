@@ -214,3 +214,66 @@ def test_missing_optional_package_gives_a_short_message(run_dir, monkeypatch, ca
         main(["export", str(run_dir / "fc"), "--to", "excel"])
     err = capsys.readouterr().err
     assert "llm-forecast[excel]" in err and "Traceback" not in err
+
+
+def test_init_template_is_long_enough_to_forecast(tmp_path):
+    main(["init", str(tmp_path)])
+    df = load_tokens(str(tmp_path / "my_usage_export.csv"))
+    res = forecast_tokens(df, "8w")
+    assert res.total["tokens_forecast"] > 0
+    assert len(res.comparison) > 0
+
+
+def _block_import(monkeypatch, blocked):
+    import builtins
+    real = builtins.__import__
+
+    def fake(name, *a, **k):
+        if name == blocked:
+            raise ImportError(f"No module named {blocked!r}")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+
+
+def test_run_still_shows_the_forecast_when_an_export_package_is_missing(raw, tmp_path, monkeypatch, capsys):
+    csv = tmp_path / "u.csv"
+    raw.to_csv(csv, index=False)
+    _block_import(monkeypatch, "openpyxl")
+    main(["run", str(csv), "--next", "2w", "--out", str(tmp_path / "o"), "--export", "excel", "html"])
+    cap = capsys.readouterr()
+    assert "Next 14 days" in cap.out
+    assert (tmp_path / "o" / "llm_forecast_report.html").exists()  # the export that needs no extra still runs
+    assert "llm-forecast[excel]" in cap.err and "Traceback" not in cap.err
+    assert (tmp_path / "o" / "summary.json").exists()
+
+
+def test_export_checks_packages_before_writing_anything(run_dir, tmp_path, monkeypatch):
+    _block_import(monkeypatch, "pyarrow")
+    out = tmp_path / "half"
+    with pytest.raises(ImportError):
+        export_results(str(run_dir / "fc"), ["html", "pdf", "parquet"], out=str(out))
+    assert not out.exists() or not any(out.iterdir())
+
+
+def test_column_error_is_printed_without_extra_quotes(raw, tmp_path, capsys):
+    csv = tmp_path / "bad.csv"
+    raw.rename(columns={"date": "booking_day"}).to_csv(csv, index=False)
+    with pytest.raises(SystemExit):
+        main(["check", str(csv)])
+    err = capsys.readouterr().err
+    assert 'Could not run: Could not find a date column' in err
+    assert "Closest match: 'booking_day'" in err and "Tip:" in err
+
+
+def test_empty_comparison_is_explained(raw):
+    res = forecast_tokens(load_tokens(raw[raw["date"] < "2026-02-10"]), "4w")
+    if not len(res.comparison):
+        assert any("not enough history for a backtest" in n for n in res.notes)
+
+
+def test_vendor_samples_hold_only_that_vendors_models():
+    openai = pd.read_csv(SAMPLES / "openai_sample.csv")
+    anthropic = pd.read_csv(SAMPLES / "anthropic_sample.csv")
+    assert all(m.startswith("gpt") for m in openai["model"].unique())
+    assert all(m.startswith("claude") for m in anthropic["model"].unique())

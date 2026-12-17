@@ -89,12 +89,18 @@ def _run_forecast(df, args, label=""):
     if not getattr(args, "no_accounts", False) and getattr(args, "freq", "D") == "D":
         res.accounts = account_segments(df, min(res.total["horizon_days"], 28))
     paths = write_forecast(res, args.out, label or getattr(args, "label", "") or "")
-    if getattr(args, "export", None):
-        paths.update({f"export_{k}": v for k, v in
-                      export_results(args.out, args.export, label=label or getattr(args, "label", "") or "").items()})
     _print_forecast(res)
+    export_errors = []
+    for fmt in (getattr(args, "export", None) or []):
+        try:
+            paths.update({f"export_{k}": v for k, v in export_results(
+                args.out, [fmt], label=label or getattr(args, "label", "") or "").items()})
+        except ImportError as e:  # the forecast itself succeeded and is already written
+            export_errors.append(str(e))
     print("\nFiles:")
     _print_paths(paths)
+    for msg in export_errors:
+        print(f"\nThe forecast is saved, but one export was skipped: {msg}", file=sys.stderr)
     print("\nUseful? A star at github.com/azc21086/llm-forecast helps others find it. "
           "Citation: llm-forecast cite")
     return res
@@ -242,24 +248,31 @@ def cmd_export(args):
     _print_paths(paths)
 
 
-USAGE_TEMPLATE = """date,model,tokens,account
-2026-01-01,gpt-4o,1200000,team-a
-2026-01-01,claude-sonnet,800000,team-a
-2026-01-02,gpt-4o,1300000,team-a
-2026-01-02,claude-sonnet,900000,team-a
-2026-01-01,gpt-4o,400000,team-b
-2026-01-02,gpt-4o,450000,team-b
-"""
 PRICES_TEMPLATE = """model,price_per_million
 gpt-4o,5.00
-claude-sonnet,6.00
+claude-sonnet-4,6.00
 """
+
+
+def _usage_template() -> str:
+    """200 days of made-up daily usage for two models and two teams, long enough to forecast and backtest."""
+    import datetime as dt
+    lines = ["date,model,tokens,account"]
+    start = dt.date(2026, 1, 1)
+    for d in range(200):
+        day = start + dt.timedelta(days=d)
+        week = 0.75 if day.weekday() >= 5 else 1.0
+        for model, base in (("gpt-4o", 1_200_000), ("claude-sonnet-4", 800_000)):
+            for team, share in (("team-a", 1.0), ("team-b", 0.45)):
+                tokens = int(base * share * week * (1 + 0.004 * d))
+                lines.append(f"{day.isoformat()},{model},{tokens},{team}")
+    return "\n".join(lines) + "\n"
 
 
 def cmd_init(args):
     os.makedirs(args.folder, exist_ok=True)
     wrote = []
-    for name, text in (("my_usage_export.csv", USAGE_TEMPLATE), ("prices.csv", PRICES_TEMPLATE)):
+    for name, text in (("my_usage_export.csv", _usage_template()), ("prices.csv", PRICES_TEMPLATE)):
         path = os.path.join(args.folder, name)
         if os.path.exists(path) and not args.force:
             print(f"Kept your existing {path} (use --force to replace it).")
@@ -270,7 +283,7 @@ def cmd_init(args):
     for path in wrote:
         print(f"Wrote {path}")
     here = args.folder.rstrip("/\\") or "."
-    print("\nThese are small examples with made-up numbers. Replace the rows with your own export, "
+    print("\nThese are examples with made-up numbers (200 days, two models, two teams). Replace the rows with your own export, "
           "keeping the column names (or name yours with --map), then:\n"
           f"  llm-forecast check {here}/my_usage_export.csv\n"
           f"  llm-forecast run {here}/my_usage_export.csv --prices {here}/prices.csv --next 8w")
@@ -381,8 +394,9 @@ def main(argv=None):
     try:
         args.func(args)
     except (KeyError, ValueError, FileNotFoundError, ImportError) as e:
-        print(f"\nCould not run: {e}", file=sys.stderr)
-        if not isinstance(e, ImportError):
+        msg = e.args[0] if isinstance(e, KeyError) and e.args else e
+        print(f"\nCould not run: {msg}", file=sys.stderr)
+        if isinstance(e, KeyError):
             print("Tip: 'llm-forecast check <file>' shows how your columns were read; add --map if one was missed.",
                   file=sys.stderr)
         sys.exit(2)

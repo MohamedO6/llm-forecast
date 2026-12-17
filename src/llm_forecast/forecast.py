@@ -545,6 +545,9 @@ def forecast_tokens(df: pd.DataFrame, horizon="28d", growth: Optional[float] = N
     out = eng.forecast(inp, prm)
     if not eng.layers_on:
         notes.append("Horizon under 14 days: the recent level alone is used, as in the paper.")
+    if compare and not len(comparison):
+        notes.append("There was not enough history for a backtest, so methods were not compared. "
+                     "A few months of daily data are needed for the comparison table.")
     if len(comparison) and comparison["p_value_vs_recent_level"].isna().all():
         notes.append("Significance tests need at least 8 forecast dates in the backtest, which this history "
                      "did not give. Read gaps between methods as indicative, not proven.")
