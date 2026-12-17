@@ -8,6 +8,7 @@ results out, and makes a first try easier.
 Data in
 - Pass a pandas DataFrame, or any table with `to_pandas()` (tested with pandas, Polars and DuckDB), straight to `load_tokens`.
 - Langfuse observation exports are read (generation and embedding rows).
+- AWS Bedrock model invocation logs are read (contributed by MohamedO6): inference profile and ARN forms of a model id group with the plain id, cache reads and writes are added to input, and records without token counts are skipped. Prompt and response text is dropped while reading, and the caller shows as the role or user name only.
 - LiteLLM: blank `model` falls back to `model_group` row by row; an empty or constant account column is skipped for the next one; zero-token spend rows are kept out of the token series and reported by `check`; cache columns on LiteLLM daily tables are counted only where they are not already in the prompt count.
 - When a date or token column is not recognised, the error now names the most likely column and the exact option to use.
 

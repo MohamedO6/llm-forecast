@@ -52,6 +52,7 @@ The format is detected automatically:
 | OpenRouter | Activity export (CSV) or the activity API |
 | LiteLLM | Spend logs (CSV or JSON) |
 | Langfuse | Observations table export (CSV or JSON), using generation and embedding rows |
+| AWS Bedrock | Model invocation logs (JSON lines from S3 or CloudWatch Logs). Prompt and response text in the log is dropped as the file is read. The caller is shown as the role or user name, without the account number or session name. Cache reads and writes are added to the input count, which matches how Anthropic reports them; AWS does not state this explicitly, so compare a month against your bill. |
 | AWS, Azure, Google Cloud and other FOCUS billing exports | The FOCUS cost and usage file; token rows are picked out automatically |
 | Anything else | Any CSV, Excel, Parquet or JSON file with a date, a model and a token count |
 

@@ -208,3 +208,75 @@ def test_excel_export_shows_the_original_name_not_the_prefix(tmp_path):
     values = [c.value for row in wb["Models"].iter_rows() for c in row]
     assert "=cmd" in values and "'=cmd" not in values
     assert all(c.data_type != "f" for row in wb["Models"].iter_rows() for c in row)
+
+
+# ----------------------------------------------------------------------------- AWS Bedrock logs
+
+def _bedrock_rows(n=40, arn="arn:aws:sts::123456789012:assumed-role/team-a/alice@example.com", body=True):
+    rows = []
+    for i in range(n):
+        rec = {"schemaType": "ModelInvocationLog", "schemaVersion": "1.0",
+               "timestamp": f"2026-06-{1 + i % 28:02d}T08:00:00Z", "accountId": "123456789012",
+               "identity": {"arn": arn}, "modelId": "us.anthropic.claude-3-haiku-20240307-v1:0",
+               "input": {"inputTokenCount": 100}, "output": {"outputTokenCount": 20}}
+        if body:
+            rec["input"]["inputBodyJson"] = {"messages": [{"content": "SECRET PROMPT TEXT"}]}
+            rec["output"]["outputBodyJson"] = {"content": "SECRET ANSWER TEXT"}
+        rows.append(rec)
+    return rows
+
+
+def test_bedrock_account_hides_account_number_and_session_name(tmp_path):
+    f = tmp_path / "log.jsonl"
+    rows = _bedrock_rows() + _bedrock_rows(arn="arn:aws:sts::123456789012:assumed-role/team-b/bob@example.com")
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    out = load_tokens(str(f))
+    assert set(out["account"].dropna()) == {"team-a", "team-b"}
+    text = out.to_csv()
+    assert "123456789012" not in text and "alice@example.com" not in text
+
+
+def test_bedrock_arn_forms():
+    from llm_forecast.readers import _bedrock_account
+    assert _bedrock_account("arn:aws:sts::123456789012:assumed-role/team-a/s1") == "team-a"
+    assert _bedrock_account("arn:aws:iam::123456789012:user/alice") == "alice"
+    assert _bedrock_account("arn:aws:iam::123456789012:role/path/to/etl") == "etl"
+    assert _bedrock_account("plain-name") == "plain-name"
+    assert _bedrock_account("arn:aws:iam::123456789012:root") == "root"
+
+
+def test_bedrock_prompt_text_is_never_kept_in_the_table(tmp_path):
+    from llm_forecast.readers import read_any
+    f = tmp_path / "log.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in _bedrock_rows()))
+    raw = read_any(str(f))
+    assert "SECRET" not in raw.to_csv()
+    assert not any("body" in c.lower() for c in raw.columns)
+    g = tmp_path / "log.json"
+    g.write_text(json.dumps(_bedrock_rows()))
+    assert "SECRET" not in read_any(str(g)).to_csv()
+
+
+def test_bedrock_runs_end_to_end(tmp_path):
+    rows = _bedrock_rows(120)
+    for i, r in enumerate(rows):
+        r["timestamp"] = f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}T08:00:00Z"
+    f = tmp_path / "log.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    out = tmp_path / "o"
+    main(["run", str(f), "--next", "2w", "--out", str(out)])
+    assert (out / "forecast_models.csv").exists()
+    assert "SECRET" not in (out / "report.md").read_text()
+
+
+def test_bedrock_unreadable_dates_are_reported(tmp_path):
+    import warnings
+    rows = _bedrock_rows(60)
+    for r in rows[:10]:
+        r["timestamp"] = "not a date"
+    f = tmp_path / "log.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        load_tokens(str(f))
+    assert any("could not be read" in str(w.message) for w in caught)

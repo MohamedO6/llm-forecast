@@ -10,6 +10,7 @@ numbers, so you can try the tool on a file that looks like yours before using yo
 | `openrouter_sample.csv` | OpenRouter activity export |
 | `litellm_sample.csv` | LiteLLM spend logs |
 | `langfuse_sample.csv` | Langfuse observations (two days only, to try `check`) |
+| `bedrock_sample.jsonl` | AWS Bedrock model invocation log (one JSON record per request) |
 | `focus_sample.csv` | FOCUS billing export (AWS, Azure, Google Cloud and others) |
 
 ```bash

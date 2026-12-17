@@ -165,9 +165,11 @@ def test_init_writes_templates_and_keeps_existing_files(tmp_path, capsys):
 
 @pytest.mark.parametrize("name,source", [("openai", "openai"), ("anthropic", "anthropic"),
                                          ("openrouter", "openrouter"), ("focus", "focus"),
-                                         ("litellm", "litellm"), ("langfuse", "langfuse")])
+                                         ("litellm", "litellm"), ("langfuse", "langfuse"),
+                                         ("bedrock", "bedrock")])
 def test_each_sample_export_is_detected_and_forecasts(name, source):
-    df = load_tokens(str(SAMPLES / f"{name}_sample.csv"))
+    ext = "jsonl" if name == "bedrock" else "csv"
+    df = load_tokens(str(SAMPLES / f"{name}_sample.{ext}"))
     assert source in df.attrs["sources"]
     assert "Total tokens" in describe(df)
     if name != "langfuse":  # the Langfuse sample is only two days long, for the check step
