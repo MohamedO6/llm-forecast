@@ -108,7 +108,7 @@ def _bedrock_model(model_id) -> tuple:
     if not m:
         return raw, "unknown"
     if "." in m:
-        return m, m.split(".", 1)[0].lower()
+        return m, m.split(".", 1)[0].lower() or "unknown"
     provider = infer_provider(m)
     return m, provider if provider != "other" else "unknown"
 
@@ -159,6 +159,11 @@ MAX_TOKENS_PER_ROW = 1e15   # a quadrillion tokens for one model in one period i
 def check_date_span(first, last) -> None:
     """Refuse date ranges that cannot be real usage, such as a blank read as year 1."""
     span = (pd.Timestamp(last) - pd.Timestamp(first)).days
+    if pd.Timestamp(first).year < 2000 or pd.Timestamp(last).year > 2100:
+        raise ValueError(
+            f"The dates run from {pd.Timestamp(first).date()} to {pd.Timestamp(last).date()}, outside the years "
+            "2000 to 2100. A date column was probably misread (a placeholder, a blank or a different kind of "
+            "number). Fix those rows, or point --map date=<column> at the right column.")
     if span > MAX_DATE_SPAN_DAYS:
         raise ValueError(
             f"The dates run from {pd.Timestamp(first).date()} to {pd.Timestamp(last).date()}, "
@@ -336,7 +341,7 @@ def _account_series(df: pd.DataFrame, mapping: Optional[Dict[str, str]]) -> Opti
 def _parse_dates(s: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(s):
         unit = "ms" if s.dropna().astype(float).median() > 1e11 else "s"
-        return pd.to_datetime(s, unit=unit, utc=True).dt.tz_localize(None)
+        return pd.to_datetime(s, unit=unit, utc=True, errors="coerce").dt.tz_localize(None)
     txt = s.astype(str)
     parts = txt.str.extract(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})")
     dayfirst = False

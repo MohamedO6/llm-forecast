@@ -9,7 +9,7 @@
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/azc21086/llm-forecast/blob/main/notebooks/quickstart.ipynb)
 [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://www.kaggle.com/code/ankitchopra86/forecast-llm-tokens)
 
-![Example result card](https://raw.githubusercontent.com/azc21086/llm-forecast/main/docs/card_forecast.png)
+![llm-forecast: forecast LLM tokens and spend, read your usage exports, track models that fade and ramp, then test your pricing](https://raw.githubusercontent.com/azc21086/llm-forecast/main/docs/banner.png)
 
 ## Try it in 30 seconds
 
@@ -176,7 +176,7 @@ Every learned quantity uses only forecast windows that had already closed. Under
 
 - This is a simplified open version of the method. The paper's full evaluation is in its companion code (below).
 - Gains over the recent level are modest and depend on how fast models turn over in your data. On stable usage, simpler methods can do as well; the comparison table will show it.
-- Input guards: dates must span under 20 years, a file may hold up to 5,000 different models, and prices must be zero or more. Anything outside that stops with a message that says what to fix.
+- Input guards: dates must fall between 2000 and 2100 and span under 20 years, a file may hold up to 5,000 different models, and prices must be zero or more. Anything outside that stops with a message that says what to fix.
 - The price check assumes usage per billed unit is spread around the expected level by the light and heavy multiples you choose (defaults 0.5x and 2x).
 
 ## Cite

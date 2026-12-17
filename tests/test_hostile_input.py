@@ -32,7 +32,7 @@ def test_placeholder_dates_are_refused_quickly(placeholder):
         try:
             out = load_tokens(df)
         except ValueError as e:
-            assert "over 20 years" in str(e)
+            assert "2000 to 2100" in str(e) or "over 20 years" in str(e)
             return
     assert any("could not be read" in str(w.message) for w in caught)
     assert out["date"].min() >= pd.Timestamp("2026-01-01")
@@ -41,7 +41,7 @@ def test_placeholder_dates_are_refused_quickly(placeholder):
 def test_api_path_also_refuses_a_huge_date_span():
     df = load_tokens(table())
     df.loc[0, "date"] = pd.Timestamp("1900-01-01")
-    with pytest.raises(ValueError, match="over 20 years"):
+    with pytest.raises(ValueError, match="2000 to 2100|over 20 years"):
         forecast_tokens(df)
 
 
@@ -280,3 +280,42 @@ def test_bedrock_unreadable_dates_are_reported(tmp_path):
         warnings.simplefilter("always")
         load_tokens(str(f))
     assert any("could not be read" in str(w.message) for w in caught)
+
+
+def test_bedrock_odd_records_never_crash(tmp_path):
+    import warnings
+    rows = _bedrock_rows(80, body=False)
+    odd = [{"modelId": None}, {"modelId": 5}, {"modelId": {"a": 1}}, {"modelId": "."}, {"identity": "x"},
+           {"identity": None}, {"identity": {"arn": ["a"]}}, {"input": "oops"}, {"output": 5},
+           {"timestamp": None}, {"timestamp": 1e18}, {"timestamp": 1767225600}]
+    for i, change in enumerate(odd):
+        rows[i].update(change)
+    f = tmp_path / "odd.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = load_tokens(str(f))
+    assert len(out) > 0
+    assert (out["provider"].astype(str).str.len() > 0).all()
+
+
+def test_mixed_numeric_timestamps_give_a_count_not_a_cryptic_error(tmp_path):
+    import warnings
+    f = tmp_path / "t.csv"
+    df = table()
+    df["date"] = [1767225600 + 86400 * (i // 2) for i in range(len(df))]
+    df.loc[0, "date"] = 10**18
+    df.to_csv(f, index=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        load_tokens(str(f))
+    assert any("could not be read" in str(w.message) for w in caught)
+
+
+def test_a_lone_placeholder_date_is_refused_not_charted(tmp_path):
+    import warnings
+    df = table(dates=lambda d: "0001-01-01")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="outside the years 2000 to 2100|No usable rows"):
+            load_tokens(df)

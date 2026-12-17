@@ -8,6 +8,7 @@ results out, and makes a first try easier.
 Data in
 - Pass a pandas DataFrame, or any table with `to_pandas()` (tested with pandas, Polars and DuckDB), straight to `load_tokens`.
 - Langfuse observation exports are read (generation and embedding rows).
+- New README banner that shows the problem, the supported formats, why the method, and the price step.
 - AWS Bedrock model invocation logs are read (contributed by MohamedO6): inference profile and ARN forms of a model id group with the plain id, cache reads and writes are added to input, and records without token counts are skipped. Prompt and response text is dropped while reading, and the caller shows as the role or user name only.
 - LiteLLM: blank `model` falls back to `model_group` row by row; an empty or constant account column is skipped for the next one; zero-token spend rows are kept out of the token series and reported by `check`; cache columns on LiteLLM daily tables are counted only where they are not already in the prompt count.
 - When a date or token column is not recognised, the error now names the most likely column and the exact option to use.
@@ -30,7 +31,7 @@ Clearer messages
 - Error messages no longer show stray quotes, and the column tip appears only for column errors.
 
 Safer with odd or broken input (found by a hostile-input test run)
-- Dates that cannot be real usage (a blank read as year 1, or year 9999) are refused with a plain message instead of building a huge daily grid that never finishes. Rows whose dates cannot be read are now reported with a count instead of dropped quietly.
+- Dates that cannot be real usage (a blank read as year 1, or year 9999, or anything outside 2000 to 2100) are refused with a plain message instead of building a huge daily grid that never finishes. Rows whose dates cannot be read are now reported with a count instead of dropped quietly.
 - A model column with more than 5,000 different values (usually request ids) is refused with advice on `--map model=`.
 - Token counts that are text such as `inf`, or too large to be real, no longer produce a zero forecast; a file with no positive token counts gets a clear message.
 - Negative or infinite prices, and a prices file without `model` and `price_per_million`, are refused. A price of zero is allowed.
