@@ -1,0 +1,168 @@
+"""Odd, broken and hostile input: every case must either run or stop with a plain message,
+never hang, crash with a traceback, or write misleading numbers."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from llm_forecast import forecast_tokens, load_tokens
+from llm_forecast.cli import main
+
+
+def table(models=("gpt-a", "claude-b"), days=120, tokens=lambda i: 1e6 * (1 + 0.01 * i), dates=None):
+    rows = []
+    for i, d in enumerate(pd.date_range("2026-01-01", periods=days)):
+        for m in models:
+            rows.append({"date": dates(d) if dates else d.date().isoformat(), "model": m, "tokens": tokens(i)})
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- dates
+
+@pytest.mark.parametrize("placeholder", ["0001-01-01", "9999-12-31"])
+def test_placeholder_dates_are_refused_quickly(placeholder):
+    df = table(dates=lambda d: placeholder if d.day == 1 else d.date().isoformat())
+    # Pandas 3 reads these dates, so the span check refuses them. Pandas 2 cannot read them, so the
+    # rows are skipped, and the loader must say so instead of dropping them quietly.
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            out = load_tokens(df)
+        except ValueError as e:
+            assert "over 20 years" in str(e)
+            return
+    assert any("could not be read" in str(w.message) for w in caught)
+    assert out["date"].min() >= pd.Timestamp("2026-01-01")
+
+
+def test_api_path_also_refuses_a_huge_date_span():
+    df = load_tokens(table())
+    df.loc[0, "date"] = pd.Timestamp("1900-01-01")
+    with pytest.raises(ValueError, match="over 20 years"):
+        forecast_tokens(df)
+
+
+def test_unreadable_dates_give_a_plain_message():
+    with pytest.raises(ValueError, match="No usable rows"):
+        load_tokens(table(dates=lambda d: "garbage"))
+
+
+# ----------------------------------------------------------------------------- tokens
+
+@pytest.mark.parametrize("value", [0, -5e6])
+def test_no_positive_tokens_gives_a_plain_message(value):
+    with pytest.raises(ValueError, match="none had a token count above zero"):
+        load_tokens(table(tokens=lambda i: value))
+
+
+def test_text_inf_counts_as_missing_not_as_usage():
+    df = table()
+    df["tokens"] = df["tokens"].astype(str)
+    df.loc[::7, "tokens"] = "inf"
+    out = load_tokens(df)
+    assert np.isfinite(out["tokens"]).all()
+
+
+def test_absurd_token_counts_are_refused():
+    with pytest.raises(ValueError, match="too large"):
+        load_tokens(table(tokens=lambda i: 1e308))
+
+
+def test_header_only_file(tmp_path):
+    f = tmp_path / "h.csv"
+    f.write_text("date,model,tokens\n")
+    with pytest.raises(ValueError, match="No usable rows"):
+        load_tokens(str(f))
+
+
+def test_nan_gaps_do_not_break_the_forecast():
+    out = forecast_tokens(load_tokens(table(tokens=lambda i: float("nan") if i % 3 == 0 else 1e6)), horizon="28d")
+    assert np.isfinite(out.total["tokens_forecast"])
+
+
+# ----------------------------------------------------------------------------- models and names
+
+def test_a_column_of_unique_ids_is_not_treated_as_models():
+    n = 6000
+    df = pd.DataFrame({"date": ["2026-01-01"] * n, "model": [f"req-{i}" for i in range(n)], "tokens": 10})
+    with pytest.raises(ValueError, match="request ids"):
+        load_tokens(df)
+
+
+def test_very_long_and_odd_names_still_export(tmp_path):
+    names = ("m" * 20000, "$bad", "<script>alert(1)</script>", "x|y", "line\nbreak", "`tick`")
+    csv = tmp_path / "u.csv"
+    table(models=names).to_csv(csv, index=False)
+    out = tmp_path / "o"
+    main(["run", str(csv), "--next", "4w", "--out", str(out), "--export", "html", "pdf"])
+    html = (out / "llm_forecast_report.html").read_text()
+    assert "<script" not in html.lower()
+    assert (out / "llm_forecast_report.pdf").stat().st_size > 1000
+    md = (out / "report.md").read_text()
+    assert "<script>" not in md
+    for line in md.splitlines():          # a name with a pipe or line break must not split a table row
+        if line.startswith("| ") and "break" in line:
+            assert line.count("|") == line.count("\\|") + 8
+
+
+# ----------------------------------------------------------------------------- prices
+
+def test_negative_price_is_refused():
+    out = load_tokens(table())
+    with pytest.raises(ValueError, match="negative"):
+        forecast_tokens(out, prices=pd.DataFrame({"model": ["gpt-a"], "price_per_million": [-5.0]}))
+
+
+def test_infinite_price_is_refused():
+    out = load_tokens(table())
+    with pytest.raises(ValueError, match="not a real number|negative"):
+        forecast_tokens(out, prices=pd.DataFrame({"model": ["gpt-a"], "price_per_million": [float("inf")]}))
+
+
+def test_prices_without_the_right_columns(tmp_path):
+    out = load_tokens(table())
+    with pytest.raises(ValueError, match="price_per_million"):
+        forecast_tokens(out, prices=pd.DataFrame({"model": ["gpt-a"], "cost": [1.0]}))
+
+
+def test_zero_price_is_allowed():
+    out = forecast_tokens(load_tokens(table()), prices=pd.DataFrame({"model": ["gpt-a"], "price_per_million": [0.0]}))
+    assert out.models["price_per_million"].notna().any()
+
+
+# ----------------------------------------------------------------------------- files
+
+def test_deeply_nested_json_gives_a_plain_message(tmp_path):
+    f = tmp_path / "d.json"
+    f.write_text("[" * 20000 + "]" * 20000)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        load_tokens(str(f))
+
+
+@pytest.mark.parametrize("name,body", [("a.json", "{not json"), ("b.xlsx", "not a zip"), ("c.parquet", "no"),
+                                       ("e.csv", "")])
+def test_broken_files_stop_cleanly_from_the_command_line(tmp_path, capsys, name, body):
+    f = tmp_path / name
+    f.write_text(body)
+    with pytest.raises(SystemExit) as e:
+        main(["run", str(f), "--out", str(tmp_path / "o")])
+    assert e.value.code == 2
+    assert "Could not run" in capsys.readouterr().err
+
+
+def test_binary_garbage_stops_cleanly(tmp_path, capsys):
+    f = tmp_path / "g.csv"
+    f.write_bytes(bytes(range(256)) * 400)
+    with pytest.raises(SystemExit):
+        main(["run", str(f), "--out", str(tmp_path / "o")])
+    assert "Could not run" in capsys.readouterr().err
+
+
+def test_utf8_bom_json_is_read(tmp_path):
+    f = tmp_path / "bom.json"
+    rows = table().to_dict("records")
+    f.write_text(json.dumps(rows), encoding="utf-8-sig")
+    assert len(load_tokens(str(f))) > 0

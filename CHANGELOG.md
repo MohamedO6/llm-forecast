@@ -28,6 +28,15 @@ Clearer messages
 - Excel exports keep names that start with `=` as plain text instead of live formulas, and a failed export leaves no broken file behind.
 - Error messages no longer show stray quotes, and the column tip appears only for column errors.
 
+Safer with odd or broken input (found by a hostile-input test run)
+- Dates that cannot be real usage (a blank read as year 1, or year 9999) are refused with a plain message instead of building a huge daily grid that never finishes. Rows whose dates cannot be read are now reported with a count instead of dropped quietly.
+- A model column with more than 5,000 different values (usually request ids) is refused with advice on `--map model=`.
+- Token counts that are text such as `inf`, or too large to be real, no longer produce a zero forecast; a file with no positive token counts gets a clear message.
+- Negative or infinite prices, and a prices file without `model` and `price_per_million`, are refused. A price of zero is allowed.
+- Very long model names no longer crash the chart or PDF; names are shortened in drawings only, never in the tables.
+- Model and provider names are escaped in `report.md`, so a pipe, line break or tag in a name cannot break a table or inject markup.
+- Deeply nested JSON and out-of-memory conditions stop with a plain message instead of a traceback.
+
 ## 0.1.0
 
 First release.

@@ -23,6 +23,8 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from .readers import check_date_span
+
 STAGES = ["new", "young", "ramping", "fading", "sibling_launched", "mature"]
 STAGE_LABELS = {"new": "New", "young": "Young", "ramping": "Ramping", "fading": "Fading",
                 "sibling_launched": "Sibling launched", "mature": "Mature"}
@@ -150,6 +152,7 @@ class _Panel:
     def __init__(self, df: pd.DataFrame):
         g = df.groupby(["date", "provider", "model"], as_index=False)[["tokens", "cost"]].sum(min_count=1)
         dates = pd.DatetimeIndex(sorted(g["date"].unique()))
+        check_date_span(dates.min(), dates.max())
         self.period_days = _period_days(dates)
         full = pd.date_range(dates.min(), dates.max(), freq=_freq_alias(self.period_days))
         if len(full) < len(dates):
@@ -563,6 +566,15 @@ def forecast_tokens(df: pd.DataFrame, horizon="28d", growth: Optional[float] = N
 
     price = np.full(len(pn.keys), np.nan)
     if prices is not None and len(prices):
+        missing = {"model", "price_per_million"} - set(prices.columns)
+        if missing:
+            raise ValueError("The prices table needs the columns model and price_per_million "
+                             f"(missing: {', '.join(sorted(missing))}).")
+        vals = pd.to_numeric(prices["price_per_million"], errors="coerce")
+        if ((vals < 0) | np.isinf(vals)).any():
+            raise ValueError("A price per million tokens is negative or not a real number. "
+                             "Use a dollar amount of zero or more.")
+        prices = prices.assign(price_per_million=vals)
         pmap = dict(zip(prices["model"].astype(str), prices["price_per_million"].astype(float)))
         price = np.array([pmap.get(m, np.nan) for _, m in pn.keys])
     if pn.cost is not None:

@@ -393,8 +393,10 @@ def main(argv=None):
         parse_horizon(args.next)
     try:
         args.func(args)
-    except (KeyError, ValueError, FileNotFoundError, ImportError) as e:
+    except (KeyError, ValueError, FileNotFoundError, ImportError, MemoryError) as e:
         msg = e.args[0] if isinstance(e, KeyError) and e.args else e
+        if isinstance(e, MemoryError):
+            msg = "Not enough memory for this input. Try a smaller file or fewer columns and models."
         print(f"\nCould not run: {msg}", file=sys.stderr)
         if isinstance(e, KeyError):
             print("Tip: 'llm-forecast check <file>' shows how your columns were read; add --map if one was missed.",

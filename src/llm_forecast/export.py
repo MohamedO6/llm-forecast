@@ -241,7 +241,9 @@ def _fmt_cell(v, col: str = "") -> str:
 
 def _tx(s) -> str:
     """Matplotlib reads $...$ as math, so escape dollar signs in text."""
-    return str(s).replace("$", r"\$")
+    s = str(s)
+    s = s if len(s) <= 160 else s[:157] + "..."     # very long names break the text renderer
+    return s.replace("$", r"\$")
 
 
 def to_pdf(run: Dict, path: str, price: Optional[Dict] = None, label: str = "") -> str:

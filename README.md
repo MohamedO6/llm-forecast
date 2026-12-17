@@ -175,6 +175,7 @@ Every learned quantity uses only forecast windows that had already closed. Under
 
 - This is a simplified open version of the method. The paper's full evaluation is in its companion code (below).
 - Gains over the recent level are modest and depend on how fast models turn over in your data. On stable usage, simpler methods can do as well; the comparison table will show it.
+- Input guards: dates must span under 20 years, a file may hold up to 5,000 different models, and prices must be zero or more. Anything outside that stops with a message that says what to fix.
 - The price check assumes usage per billed unit is spread around the expected level by the light and heavy multiples you choose (defaults 0.5x and 2x).
 
 ## Cite

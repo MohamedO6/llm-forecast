@@ -15,6 +15,7 @@ import glob
 import json
 import os
 import re
+import warnings
 from typing import Dict, Iterable, List, Optional, Union
 
 import numpy as np
@@ -117,7 +118,32 @@ def _flatten_buckets(obj) -> pd.DataFrame:
     return pd.json_normalize(rows, sep="_")
 
 
+MAX_MODELS = 5000          # real exports hold tens to hundreds; a request id column holds thousands
+MAX_DATE_SPAN_DAYS = 20 * 366
+MAX_TOKENS_PER_ROW = 1e15   # a quadrillion tokens for one model in one period is not real usage
+
+
+def check_date_span(first, last) -> None:
+    """Refuse date ranges that cannot be real usage, such as a blank read as year 1."""
+    span = (pd.Timestamp(last) - pd.Timestamp(first)).days
+    if span > MAX_DATE_SPAN_DAYS:
+        raise ValueError(
+            f"The dates run from {pd.Timestamp(first).date()} to {pd.Timestamp(last).date()}, "
+            f"which is over 20 years. A date column was probably misread (a placeholder such as "
+            f"0001-01-01 or a blank). Remove or fix those rows, or point --map date=<column> at the right column.")
+
+
 def read_any(path: PathLike) -> pd.DataFrame:
+    try:
+        return _read_any(path)
+    except RecursionError:
+        raise ValueError(f"{path} is nested too deeply to read as usage data.") from None
+    except MemoryError:
+        raise ValueError(f"{path} is too large or too wide to read in the memory available. "
+                         "Split it into smaller files or keep only the date, model and token columns.") from None
+
+
+def _read_any(path: PathLike) -> pd.DataFrame:
     p = str(path)
     low = p.lower()
     if low.endswith((".csv.gz", ".csv.zip", ".tsv.gz")):
@@ -132,9 +158,10 @@ def read_any(path: PathLike) -> pd.DataFrame:
     if ext == "parquet":
         return pd.read_parquet(p)
     if ext == "jsonl":
-        return pd.json_normalize([json.loads(line) for line in open(p) if line.strip()], sep="_")
+        with open(p, encoding="utf-8-sig") as f:
+            return pd.json_normalize([json.loads(line) for line in f if line.strip()], sep="_")
     if ext == "json":
-        with open(p) as f:
+        with open(p, encoding="utf-8-sig") as f:
             obj = json.load(f)
         return _flatten_buckets(obj)
     raise ValueError(f"Unsupported file type: {p}")
@@ -334,7 +361,18 @@ def load_tokens(paths, source: str = "auto", mapping: Optional[Dict[str, str]] =
         raw.columns = [str(c) for c in raw.columns]
         src = detect_source(raw.columns) if source == "auto" else source
         frames.append(_normalize_tokens(raw, src, mapping))
+    skipped = sum(f.attrs.get("unreadable_dates", 0) for f in frames)
+    if skipped:
+        seen = sum(f.attrs.get("rows_seen", 0) for f in frames)
+        warnings.warn(f"{skipped:,} of {seen:,} rows had a date that could not be read and were skipped. "
+                      "Run 'llm-forecast check <file>' to see how the date column was read.",
+                      UserWarning, stacklevel=2)
     df = pd.concat(frames, ignore_index=True)
+    if df.empty:
+        raise ValueError("No usable rows were found. Either the file has no data rows or none of the dates "
+                         "could be read. Run 'llm-forecast check <file>' to see how the columns were read.")
+    for col in ("tokens", "cost"):
+        df[col] = df[col].replace([np.inf, -np.inf], np.nan)   # "inf" text and overflow are not usage
     df["date"] = df["date"].dt.to_period({"D": "D", "W": "W", "MS": "M"}.get(freq, "D")).dt.start_time
     if "account" not in df or df["account"].nunique(dropna=True) < 2:
         df["account"] = None
@@ -344,6 +382,19 @@ def load_tokens(paths, source: str = "auto", mapping: Optional[Dict[str, str]] =
     skipped_cost = float(out.loc[empty, "cost"].sum()) if out["cost"].notna().any() else 0.0
     skipped_rows = int((empty & (out["cost"].fillna(0) > 0)).sum())
     out = out[~empty].sort_values(keys).reset_index(drop=True)
+    if out.empty:
+        raise ValueError(
+            f"No usable rows were found. {len(df)} rows had a readable date, but none had a token count above "
+            "zero. Run 'llm-forecast check <file>' to see which column was used for tokens.")
+    if not np.isfinite(out["tokens"]).all() or out["tokens"].max() > MAX_TOKENS_PER_ROW:
+        raise ValueError("The token counts are too large to be real usage (over a quadrillion for one model "
+                         "in one period). Check that the tokens column holds token counts and not ids or timestamps.")
+    check_date_span(out["date"].min(), out["date"].max())
+    n_models = out["model"].nunique()
+    if n_models > MAX_MODELS:
+        raise ValueError(f"The model column has {n_models:,} different values, which is more than {MAX_MODELS:,}. "
+                         "It probably holds request ids or other unique values. Point --map model=<column> at "
+                         "the column with model names.")
     out.attrs["sources"] = sorted({f.attrs.get("source", "generic") for f in frames})
     out.attrs["zero_token_spend"] = skipped_cost
     out.attrs["zero_token_rows"] = skipped_rows
@@ -442,8 +493,11 @@ def _normalize_tokens(raw: pd.DataFrame, src: str, mapping) -> pd.DataFrame:
         out["provider"] = src
     out["provider"] = out["provider"].fillna(out["model"].map(infer_provider))
     out["account"] = _account_series(df, mapping)
+    unreadable = int(out["date"].isna().sum())
     out = out.dropna(subset=["date"])
     out.attrs["source"] = src
+    out.attrs["unreadable_dates"] = unreadable
+    out.attrs["rows_seen"] = len(df)
     return out
 
 

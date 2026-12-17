@@ -73,8 +73,17 @@ def _plt():
         return None
 
 
+def _md(s) -> str:
+    """Make a name safe inside a Markdown table or line: no line breaks, pipes or raw tags."""
+    s = " ".join(str(s).split())
+    s = s if len(s) <= 160 else s[:157] + "..."
+    return s.replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _tx(s) -> str:
-    return str(s).replace("$", r"\$")
+    s = str(s)
+    s = s if len(s) <= 160 else s[:157] + "..."     # very long names break the text renderer
+    return s.replace("$", r"\$")
 
 
 # ============================================================================ forecast
@@ -125,9 +134,9 @@ def _forecast_md(res, out_dir, label) -> str:
           f"{p.get('launch_lift_u', 1):.2f}, {p.get('launch_lift_source', 'n/a')}; launch chance "
           f"{p.get('launch_prob_rho', 0):.0%}, {p.get('launch_prob_source', 'n/a')})", ""]
     if t["fading_models"]:
-        L.append(f"**Fading:** {', '.join(t['fading_models'])}  ")
+        L.append(f"**Fading:** {', '.join(_md(m) for m in t['fading_models'])}  ")
     if t["ramping_models"]:
-        L.append(f"**New, young or ramping:** {', '.join(t['ramping_models'])}")
+        L.append(f"**New, young or ramping:** {', '.join(_md(m) for m in t['ramping_models'])}")
 
     if len(res.comparison):
         L += ["", "## How it compares with other methods on your history", "",
@@ -184,9 +193,9 @@ def _forecast_md(res, out_dir, label) -> str:
               f"(28-day average {pct(rc['error_28d_avg_all'], 1)}, recent level {pct(rc['error_recent_level_all'], 1)}, "
               f"recent level for declining accounts only {pct(rc['error_switch_declining_to_recent'], 1)})."]
         if acc["declining_now"]:
-            L.append(f"\n**Declining now:** {', '.join(acc['declining_now'])}")
+            L.append(f"\n**Declining now:** {', '.join(_md(m) for m in acc['declining_now'])}")
         if acc["ramping_now"]:
-            L.append(f"\n**Ramping now:** {', '.join(acc['ramping_now'])}")
+            L.append(f"\n**Ramping now:** {', '.join(_md(m) for m in acc['ramping_now'])}")
     elif acc and "note" in acc:
         L += ["", "## Account segments", "", acc["note"]]
 
@@ -194,7 +203,7 @@ def _forecast_md(res, out_dir, label) -> str:
           "|---|---|---|---|---|---|---|"]
     for r in res.models.head(30).itertuples():
         ch = f"{r.change_vs_recent_pct:+.0f}%" if pd.notna(r.change_vs_recent_pct) else "new"
-        L.append(f"| {r.provider} | {r.model} | {r.stage} | {fmt_tokens(r.forecast)} | {fmt_tokens(r.low)} | "
+        L.append(f"| {_md(r.provider)} | {_md(r.model)} | {r.stage} | {fmt_tokens(r.forecast)} | {fmt_tokens(r.low)} | "
                  f"{fmt_tokens(r.high)} | {ch} |")
     if res.notes:
         L += ["", "## Notes", ""] + [f"- {n}" for n in res.notes]
